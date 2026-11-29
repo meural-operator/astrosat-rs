@@ -129,7 +129,17 @@ pub fn add_ones_complement(a: u32, b: u32) -> u32 {
 /// Compute and insert/update `DATASUM` and `CHECKSUM` cards in `header` for the given `data`.
 ///
 /// Returns `(datasum_u32, checksum_str)`.
+///
+/// # Panics
+/// Panics if `header` contains an unserializable card (for example, a HIERARCH scalar keyword
+/// whose name + value exceeds 80 bytes). Prefer [`try_compute_hdu_checksums`] for fallible handling.
 pub fn compute_hdu_checksums(header: &mut Header, data: &[u8]) -> (u32, String) {
+    try_compute_hdu_checksums(header, data).expect("valid FITS header for checksum computation")
+}
+
+/// Fallible version of [`compute_hdu_checksums`] returning [`FitsError`] if
+/// header serialization fails.
+pub fn try_compute_hdu_checksums(header: &mut Header, data: &[u8]) -> Result<(u32, String)> {
     let dsum = datasum(data);
     header.set_str(
         "DATASUM",
@@ -142,7 +152,7 @@ pub fn compute_hdu_checksums(header: &mut Header, data: &[u8]) -> (u32, String) 
         "HDU checksum updated by astrosat-fits",
     );
 
-    let hdr_bytes = header.to_fits_bytes();
+    let hdr_bytes = header.to_fits_bytes()?;
     let hdr_sum = accumulate_checksum(0, &hdr_bytes);
     let total = add_ones_complement(hdr_sum, dsum);
     let encoded = encode_checksum(!total);
@@ -153,7 +163,7 @@ pub fn compute_hdu_checksums(header: &mut Header, data: &[u8]) -> (u32, String) 
         "HDU checksum updated by astrosat-fits",
     );
 
-    (dsum, encoded)
+    Ok((dsum, encoded))
 }
 
 /// Verify an HDU's `DATASUM` and `CHECKSUM` given its raw 2880-padded header and data bytes.

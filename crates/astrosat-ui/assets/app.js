@@ -88,9 +88,78 @@
     if (el) el.classList.add('hidden');
   }
 
+  const AUTH_TOKEN_KEY = 'astrosat-auth-token';
+
+  function captureHashToken() {
+    try {
+      const hash = window.location.hash || '';
+      if (hash.startsWith('#')) {
+        const params = new URLSearchParams(hash.slice(1));
+        const tok = params.get('token');
+        if (tok && tok.trim()) {
+          sessionStorage.setItem(AUTH_TOKEN_KEY, tok.trim());
+          params.delete('token');
+          const rem = params.toString();
+          const nextUrl = window.location.pathname + window.location.search + (rem ? `#${rem}` : '');
+          window.history.replaceState(null, '', nextUrl);
+        }
+      }
+    } catch (_) {}
+  }
+
+  function getAuthHeaders(extra = {}) {
+    const headers = Object.assign({}, extra);
+    try {
+      const tok = sessionStorage.getItem(AUTH_TOKEN_KEY);
+      if (tok && tok.trim()) {
+        headers['Authorization'] = `Bearer ${tok.trim()}`;
+      }
+    } catch (_) {}
+    return headers;
+  }
+
+  function promptAuthToken(message) {
+    if ($('astrosat-auth-banner')) {
+      const msgEl = $('astrosat-auth-msg');
+      if (msgEl && message) msgEl.textContent = message;
+      return;
+    }
+    const bar = document.createElement('div');
+    bar.id = 'astrosat-auth-banner';
+    bar.setAttribute('role', 'region');
+    bar.setAttribute('aria-label', 'API authentication');
+    bar.style.cssText = 'position:fixed;top:12px;right:12px;z-index:9999;max-width:440px;padding:12px 14px;border-radius:8px;border:1px solid var(--border,#334155);background:var(--panel,#111827);color:var(--text,#e5e7eb);box-shadow:0 8px 24px rgba(0,0,0,0.28);display:flex;flex-direction:column;gap:8px;font-size:13px;';
+    bar.innerHTML = `
+      <div id="astrosat-auth-msg" style="font-weight:600;">${esc(message || 'Bearer token required to access AstroSat UI API.')}</div>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <input id="astrosat-auth-input" type="password" placeholder="Paste Bearer token" style="flex:1;min-width:160px;padding:6px 8px;border:1px solid var(--border,#334155);border-radius:4px;background:var(--bg,#0b1120);color:inherit;" />
+        <button id="astrosat-auth-submit" type="button" style="padding:6px 10px;border-radius:4px;border:1px solid var(--accent,#3b82f6);background:var(--accent,#3b82f6);color:#fff;cursor:pointer;">Unlock</button>
+        <button id="astrosat-auth-close" type="button" style="padding:6px 8px;border-radius:4px;border:1px solid var(--border,#334155);background:transparent;color:inherit;cursor:pointer;">Dismiss</button>
+      </div>
+    `;
+    document.body.appendChild(bar);
+    const submit = () => {
+      const val = ($('astrosat-auth-input').value || '').trim();
+      if (!val) return;
+      try {
+        sessionStorage.setItem(AUTH_TOKEN_KEY, val);
+      } catch (_) {}
+      bar.remove();
+      initHealth();
+    };
+    $('astrosat-auth-submit').onclick = submit;
+    $('astrosat-auth-input').onkeydown = (ev) => {
+      if (ev.key === 'Enter') submit();
+    };
+    $('astrosat-auth-close').onclick = () => bar.remove();
+  }
+
   async function apiGet(url) {
-    const resp = await fetch(url);
+    const resp = await fetch(url, { headers: getAuthHeaders() });
     const data = await resp.json().catch(() => ({ error: `HTTP ${resp.status}` }));
+    if (resp.status === 401) {
+      promptAuthToken(data.error || 'Authentication required: enter bearer token.');
+    }
     if (!resp.ok) throw new Error(data.error || `Request failed (${resp.status})`);
     return data;
   }
@@ -98,10 +167,13 @@
   async function apiPost(url, body) {
     const resp = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(body),
     });
     const data = await resp.json().catch(() => ({ error: `HTTP ${resp.status}` }));
+    if (resp.status === 401) {
+      promptAuthToken(data.error || 'Authentication required: enter bearer token.');
+    }
     if (!resp.ok) throw new Error(data.error || `Request failed (${resp.status})`);
     return data;
   }
@@ -328,12 +400,31 @@
     }
   }
 
+  function isPathInside(child, parent) {
+    if (!child || !parent) return false;
+    const c = String(child).replace(/\\/g, '/').replace(/\/+$/, '');
+    const p = String(parent).replace(/\\/g, '/').replace(/\/+$/, '');
+    return c === p || c.startsWith(`${p}/`);
+  }
+
+  function defaultSampleOutDir() {
+    const h = state.health;
+    if (!h) return './.tmp';
+    const cwd = (h.cwd || '').replace(/[\\/]+$/, '');
+    const dataDir = (h.data_dir || '').replace(/[\\/]+$/, '');
+    if (cwd && dataDir && isPathInside(cwd, dataDir)) {
+      return `${cwd}/.tmp`;
+    }
+    if (dataDir) {
+      return `${dataDir}/.tmp`;
+    }
+    return cwd ? `${cwd}/.tmp` : './.tmp';
+  }
+
   function autofillRunnerSample() {
     const p = state.health && state.health.presets;
     if (!p) return;
-    const baseOut = state.health && state.health.cwd
-      ? `${state.health.cwd.replace(/[\\/]+$/, '')}/.tmp`
-      : './.tmp';
+    const baseOut = defaultSampleOutDir();
     if (state.runnerPipe === 'czti') {
       if (p.czti_l1_dir) $('czti-input-dir').value = p.czti_l1_dir;
       if (p.czti_caldb) $('czti-caldb-dir').value = p.czti_caldb;
@@ -1536,6 +1627,7 @@
   }
 
   function boot() {
+    captureHashToken();
     state.lcPlot = new C.SeriesPlot($('lc-canvas'), $('lc-tooltip'), { theme: state.theme });
     state.imgPlot = new C.ImagePlot2D($('img-canvas'), { theme: state.theme, onHover: handleImageHover });
     state.pulsePlot = new C.PulseAlignmentPlot($('pulse-canvas'), $('pulse-tooltip'), { theme: state.theme });

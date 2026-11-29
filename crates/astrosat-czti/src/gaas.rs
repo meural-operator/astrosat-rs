@@ -36,11 +36,7 @@ pub struct RpySampleRad {
 /// Transform a unit vector `(det_x, det_y, det_z)` in CZTI detector frame into normalized ICS
 /// `(nX, nY, nZ)` using `teldef` and MKF Roll/Pitch/Yaw (`coordinateTrasformation.cpp::get_inertial_vector`).
 #[inline]
-pub fn det_to_inertial(
-    rpy: &RpySampleRad,
-    teldef: &TeldefMatrix,
-    det: [f64; 3],
-) -> [f64; 3] {
+pub fn det_to_inertial(rpy: &RpySampleRad, teldef: &TeldefMatrix, det: [f64; 3]) -> [f64; 3] {
     // Detector frame -> satellite reference frame
     let sat_x = teldef.m[0][0] * det[0] + teldef.m[0][1] * det[1] + teldef.m[0][2] * det[2];
     let sat_y = teldef.m[1][0] * det[0] + teldef.m[1][1] * det[1] + teldef.m[1][2] * det[2];
@@ -210,8 +206,7 @@ pub fn compute_quad_aspect(
         nzt.push(tw[2] as f32);
     }
 
-    let (ra_deg, dec_deg, twist_deg) =
-        calculate_ra_dec_twist_deg(&nx, &ny, &nz, &nxt, &nyt, &nzt);
+    let (ra_deg, dec_deg, twist_deg) = calculate_ra_dec_twist_deg(&nx, &ny, &nz, &nxt, &nyt, &nzt);
 
     QuadAspect {
         quad_id,

@@ -45,7 +45,11 @@ impl ChannelMap {
             if parts.len() < 2 {
                 return Err(LaxpcError::ChannelMap {
                     path: path.to_path_buf(),
-                    message: format!("line {}: expected 2 columns, got {}", line_no + 1, parts.len()),
+                    message: format!(
+                        "line {}: expected 2 columns, got {}",
+                        line_no + 1,
+                        parts.len()
+                    ),
                 });
             }
             let lo: f64 = parts[0].parse().map_err(|_| LaxpcError::ChannelMap {
@@ -153,6 +157,27 @@ impl ChannelMap {
     }
 }
 
+/// Load the epoch-appropriate [`ChannelMap`] for `unit` at `mission_day` from `caldb_dir`
+/// (`backshiftv3.f:334-346`) and convert `(e_lo, e_hi)` keV into 1024-scale `(pha_min, pha_max)`.
+pub fn resolve_energy_range_for_day(
+    caldb_dir: &Path,
+    unit: LaxpcUnit,
+    mission_day: f64,
+    e_lo: f64,
+    e_hi: f64,
+) -> Result<(u16, u16, ChannelMap)> {
+    let cmap = ChannelMap::from_caldb_for_day(caldb_dir, unit, mission_day).ok_or_else(|| {
+        LaxpcError::Config(format!(
+            "channel map {} (or {}0.channel) not found in caldb_dir ({}) for {unit} at mission day {mission_day:.1}",
+            ChannelMap::filename_for_day(unit, mission_day),
+            unit.prefix(),
+            caldb_dir.display()
+        ))
+    })?;
+    let (p_lo, p_hi) = cmap.energy_to_pha_1024(e_lo, e_hi);
+    Ok((p_lo, p_hi, cmap))
+}
+
 /// One row of `gaina8.dat` (days since launch + 30 keV / 60 keV peak & FWHM for all 3 LAXPC units).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct GainEntry {
@@ -226,7 +251,12 @@ impl GainTable {
 
     /// Interpolate 30 keV peak channel at `ndays` for `unit`, respecting HV jump epochs in `hv_table`
     /// (`backshiftv3.f:248-307`).
-    pub fn peak_30kev_at(&self, unit: LaxpcUnit, ndays: f64, hv_table: Option<&HvJumpTable>) -> Result<f64> {
+    pub fn peak_30kev_at(
+        &self,
+        unit: LaxpcUnit,
+        ndays: f64,
+        hv_table: Option<&HvJumpTable>,
+    ) -> Result<f64> {
         let u = unit.index();
         let days: Vec<f64> = self.entries.iter().map(|e| e.day).collect();
         let peaks: Vec<f64> = self.entries.iter().map(|e| e.peak_30kev[u]).collect();
@@ -582,6 +612,50 @@ impl BackgroundCatalog {
         }
         matched
     }
+
+    /// Return the active catalog entry for `unit` closest in mission day to `target_day`
+    /// (ignoring off-unit `>= 990.0` sentinels).
+    pub fn nearest_active_entry(
+        &self,
+        unit: LaxpcUnit,
+        target_day: f64,
+    ) -> Option<&BackgroundCatalogEntry> {
+        let u = unit.index();
+        self.entries
+            .iter()
+            .filter(|entry| {
+                let peak = entry.peak_30kev[u];
+                peak.is_finite() && peak > 0.0 && peak < 990.0
+            })
+            .min_by(|a, b| {
+                (a.day - target_day)
+                    .abs()
+                    .total_cmp(&(b.day - target_day).abs())
+            })
+    }
+
+    /// Return all active catalog entries for `unit` sorted by proximity `|entry.day - target_day|`.
+    pub fn active_entries_by_proximity(
+        &self,
+        unit: LaxpcUnit,
+        target_day: f64,
+    ) -> Vec<&BackgroundCatalogEntry> {
+        let u = unit.index();
+        let mut active: Vec<&BackgroundCatalogEntry> = self
+            .entries
+            .iter()
+            .filter(|entry| {
+                let peak = entry.peak_30kev[u];
+                peak.is_finite() && peak > 0.0 && peak < 990.0
+            })
+            .collect();
+        active.sort_by(|a, b| {
+            (a.day - target_day)
+                .abs()
+                .total_cmp(&(b.day - target_day).abs())
+        });
+        active
+    }
 }
 
 /// Result of computing gain shift between a background observation and a source observation.
@@ -728,7 +802,11 @@ pub fn recommend_rmf(
     };
 
     if idel == 0 || (unit == LaxpcUnit::Lxp30 && dch.abs() < 1.0) {
-        let ver = if unit == LaxpcUnit::Lxp10 { "v1.1" } else { "v1.0" };
+        let ver = if unit == LaxpcUnit::Lxp10 && (layer1_only || !single_only) {
+            "v1.1"
+        } else {
+            "v1.0"
+        };
         return format!("{prefix}{rho_tag}{layer_tag}{se_tag}{ver}.rmf");
     }
 
@@ -737,11 +815,19 @@ pub fn recommend_rmf(
             return format!("{prefix}cshm{idel:03}{layer_tag}{se_tag}v2.2.rmf");
         }
         let step = if unit == LaxpcUnit::Lxp30 {
-            if irho < 84 { id4 } else { id2 }
+            if irho < 84 {
+                id4
+            } else {
+                id2
+            }
         } else {
             idel
         };
-        let ver = if unit == LaxpcUnit::Lxp10 { "v1.1" } else { "v1.0" };
+        let ver = if unit == LaxpcUnit::Lxp10 && (layer1_only || !single_only) {
+            "v1.1"
+        } else {
+            "v1.0"
+        };
         format!("{prefix}cshm{step:02}{rho_tag}{layer_tag}{se_tag}{ver}.rmf")
     } else {
         let step = if unit == LaxpcUnit::Lxp30 {
@@ -755,7 +841,11 @@ pub fn recommend_rmf(
         } else {
             idel
         };
-        let ver = if unit == LaxpcUnit::Lxp10 { "v1.1" } else { "v1.0" };
+        let ver = if unit == LaxpcUnit::Lxp10 && (layer1_only || !single_only) {
+            "v1.1"
+        } else {
+            "v1.0"
+        };
         format!("{prefix}cshp{step:02}{rho_tag}{layer_tag}{se_tag}{ver}.rmf")
     }
 }
@@ -945,6 +1035,17 @@ pub fn apply_lightcurve_gain_shift(bkg_rates: &mut [f64], fshbk: f64) {
     }
 }
 
+/// Upper 1024-scale channel cutoff (`ncl`) for Layer-1 `< 20 keV` background scaling
+/// (`nul = -2`, `laxpcl1.f:1974-1975`).
+#[inline]
+pub fn layer1_low_energy_cutoff_1024(unit: LaxpcUnit, tstart_utc: f64) -> usize {
+    if unit == LaxpcUnit::Lxp10 && tstart_utc > 2.59736e8 {
+        100
+    } else {
+        200
+    }
+}
+
 /// Parsed ASCII background spectrum (`backlxp{10,20,30}*.pha`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackgroundPha {
@@ -955,6 +1056,27 @@ pub struct BackgroundPha {
 }
 
 impl BackgroundPha {
+    /// Total main-anode (A1..A7, column 10) rate across all channels (`sbk`).
+    pub fn total_main_rate(&self) -> f64 {
+        self.rates.iter().map(|r| r[10]).sum()
+    }
+
+    /// Sum of Layer-1 (A1 + A2) rates for channels satisfying `(i + 1) * ncf <= ncl`
+    /// (`sbk2`, matching `laxpcl1.f:1974-1992` for `nul = -2`).
+    pub fn layer1_low_energy_rate(&self, unit: LaxpcUnit, tstart_utc: f64) -> f64 {
+        let nca = self.rates.len();
+        if nca == 0 {
+            return 0.0;
+        }
+        let ncf = (1024 / nca).max(1);
+        let ncl = layer1_low_energy_cutoff_1024(unit, tstart_utc);
+        self.rates
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| (i + 1) * ncf <= ncl)
+            .map(|(_, r)| r[0] + r[1])
+            .sum()
+    }
     /// Read a TIFR `.pha` ASCII background spectrum file (`backlxp?0*.pha`).
     pub fn from_file(path: &Path) -> Result<Self> {
         let file = File::open(path)?;
@@ -1272,7 +1394,9 @@ fn read_f64_vec(rec: &[u8], count: usize) -> Result<Vec<f64>> {
     }
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
-        out.push(f64::from_le_bytes(rec[i * 8..(i + 1) * 8].try_into().unwrap()));
+        out.push(f64::from_le_bytes(
+            rec[i * 8..(i + 1) * 8].try_into().unwrap(),
+        ));
     }
     Ok(out)
 }

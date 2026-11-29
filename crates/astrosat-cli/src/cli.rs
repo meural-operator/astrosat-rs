@@ -116,6 +116,14 @@ pub struct UiArgs {
     /// Do not automatically open a browser window on startup.
     #[arg(long)]
     pub no_open: bool,
+
+    /// Additional directory outside `--data-dir` permitted for reads/writes (e.g. CALDB, ephemeris); repeatable.
+    #[arg(long = "allow-dir", value_name = "PATH")]
+    pub allow_dir: Vec<PathBuf>,
+
+    /// Explicit Bearer token required on `/api/*` requests (auto-generated if omitted on non-loopback `--host`).
+    #[arg(long = "auth-token", value_name = "TOKEN")]
+    pub auth_token: Option<String>,
 }
 
 // ============================================================================
@@ -161,7 +169,12 @@ pub struct BaryArgs {
     pub input_flag: Option<PathBuf>,
 
     /// Output barycentered FITS file path.
-    #[arg(short = 'o', long = "output", required = true, value_name = "OUTPUT_FITS")]
+    #[arg(
+        short = 'o',
+        long = "output",
+        required = true,
+        value_name = "OUTPUT_FITS"
+    )]
     pub output: PathBuf,
 
     /// AstroSat orbit FITS file (`.orb` / `AstroSat.orb`).
@@ -195,6 +208,26 @@ pub struct BaryArgs {
     /// Skip recomputing CHECKSUM/DATASUM headers on output FITS.
     #[arg(long)]
     pub no_checksum: bool,
+
+    /// Treat non-TDB/TCB `TIMESYS` headers (e.g. ISSDC `'TT'` / blank with `MJDREF = 55197.0`) as `UTC`.
+    #[arg(long, conflicts_with = "no_assume_utc")]
+    pub assume_utc: bool,
+
+    /// Disable `--assume-utc` (overrides config `assume_utc = true`).
+    #[arg(long)]
+    pub no_assume_utc: bool,
+
+    /// Optional external `tai-utc.dat` or `leapsec.fits` leap-second table.
+    #[arg(long, value_name = "PATH")]
+    pub leapsec: Option<PathBuf>,
+
+    /// Optional constant clock offset in seconds added prior to barycentering.
+    #[arg(long, allow_hyphen_values = true, value_name = "SEC")]
+    pub clock_offset: Option<f64>,
+
+    /// Optional FITS (`TSTART/TSTOP/C0/C1/C2` or `TIME/OFFSET`) or ASCII clock correction file.
+    #[arg(long, value_name = "PATH")]
+    pub clock_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -335,13 +368,24 @@ pub enum CztiCommand {
     Bindata(CztiBindataArgs),
     /// Co-add multiple CZTI OGIP `.pha` spectra and (optionally) exposure-weighted `.rsp` responses (`cztaddspec`).
     Addspec(CztiAddspecArgs),
+    /// Merge multiple CZTI bad-pixel FITS files by taking worst-case quality flags (`cztflagbadpix`).
+    Flagbadpix(CztiFlagbadpixArgs),
 }
 
 #[derive(Debug, Args)]
 pub struct CztiRunArgs {
-    /// Level-1 CZTI observation directory (auto-discovers M0, SS, TCT, and MKF files).
-    #[arg(short = 'i', long = "input", value_name = "L1_DIR")]
+    /// Level-1 or Level-2 CZTI observation directory (auto-discovers M0, SS, TCT, MKF, or L2 files).
+    #[arg(short = 'i', long = "input", value_name = "L1_OR_L2_DIR")]
     pub input: Option<PathBuf>,
+    /// Explicit Level-2 CZTI directory (`*_level2/czti` or `modeM0`) for `--entry-stage 2|3`.
+    #[arg(long, value_name = "L2_DIR")]
+    pub l2_dir: Option<PathBuf>,
+    /// Explicit Stage-1 bunchclean event FITS (`*_bc.evt`) for `--entry-stage 2`.
+    #[arg(long, value_name = "EVT_FITS")]
+    pub bc_evt: Option<PathBuf>,
+    /// Explicit Stage-2 clean event FITS (`*_clean.evt`) for `--entry-stage 3`.
+    #[arg(long, value_name = "EVT_FITS")]
+    pub clean_evt: Option<PathBuf>,
     /// Explicit Level-1 modeM0 FITS file (`*cztM0_level1.fits`).
     #[arg(long, value_name = "FITS")]
     pub m0: Option<PathBuf>,
@@ -426,6 +470,18 @@ pub struct CztiRunArgs {
     /// Comma-separated quadrants to process (e.g. `0,1,2,3`).
     #[arg(long, value_delimiter = ',')]
     pub quads: Option<Vec<usize>>,
+    /// Write double-pixel event FITS file (`*_double.evt`) during Stage 2 cleaning.
+    #[arg(long, conflicts_with = "no_write_double_evt")]
+    pub write_double_evt: bool,
+    /// Do not write double-pixel event FITS file (overrides config `write_double_evt = true`).
+    #[arg(long)]
+    pub no_write_double_evt: bool,
+    /// Use built-in transients/GRB MKF thresholds (`Q1_MODEID..Q4_MODEID = 0` only, ignoring auto-discovered `mkfThresholds.txt`).
+    #[arg(long, conflicts_with_all = ["no_transients", "mkf_thresholds"])]
+    pub transients: bool,
+    /// Disable transients/GRB MKF threshold preset (overrides config `transients = true`).
+    #[arg(long)]
+    pub no_transients: bool,
 }
 
 #[derive(Debug, Args)]
@@ -490,8 +546,11 @@ pub struct CztiGtigenArgs {
     pub mkf: PathBuf,
     #[arg(short = 'o', long, required = true)]
     pub output: PathBuf,
-    #[arg(long)]
+    #[arg(long, conflicts_with = "transients")]
     pub mkf_thresholds: Option<PathBuf>,
+    /// Use built-in transients/GRB MKF threshold preset (`Q1_MODEID..Q4_MODEID = 0` only).
+    #[arg(long)]
+    pub transients: bool,
     #[arg(long)]
     pub user_gti: Option<PathBuf>,
     #[arg(long, default_value_t = 1.05)]
@@ -542,6 +601,12 @@ pub struct CztiCleanArgs {
     pub livetime: Option<PathBuf>,
     #[arg(long)]
     pub bunch: Option<PathBuf>,
+    #[arg(long, value_name = "GTI_FITS")]
+    pub gti: Option<PathBuf>,
+    #[arg(long)]
+    pub write_double_evt: bool,
+    #[arg(long, value_name = "FITS")]
+    pub out_double_evt: Option<PathBuf>,
     #[arg(long, value_enum, default_value_t = CztiAlgoArg::Default)]
     pub algo: CztiAlgoArg,
     #[arg(long, value_enum, default_value_t = CztiGtiTypeArg::Quad)]
@@ -684,6 +749,21 @@ pub struct CztiAddspecArgs {
     pub add_exposure: bool,
 }
 
+#[derive(Debug, Args)]
+pub struct CztiFlagbadpixArgs {
+    /// Input CZTI bad-pixel FITS file(s) to merge (worst-case union).
+    #[arg(short = 'i', long = "input", required = true, num_args = 1.., value_name = "BADPIX_FITS")]
+    pub input: Vec<PathBuf>,
+    /// Output merged CZTI bad-pixel FITS file path.
+    #[arg(
+        short = 'o',
+        long = "output",
+        required = true,
+        value_name = "OUT_BADPIX"
+    )]
+    pub output: PathBuf,
+}
+
 // ============================================================================
 // LAXPC Subcommands
 // ============================================================================
@@ -810,6 +890,20 @@ pub struct LaxpcRunArgs {
     /// Optional explicit 30 keV peak channel (`chb`) for custom `--bkg-pha` spectra.
     #[arg(long, value_name = "CH")]
     pub bkg_peak_ch: Option<f64>,
+    /// Invert Earth-elevation GTI criterion (`je = -1`, Earth-occultation background intervals).
+    #[arg(long, alias = "je")]
+    pub earth_occultation: bool,
+    /// 2D background light-curve scaling method (`0`/`standard` or `-2`/`layer1` for `backfitL1.* < 20 keV`).
+    #[arg(
+        long = "bkg-method",
+        visible_alias = "nul",
+        allow_hyphen_values = true,
+        value_name = "0|-2|standard|layer1"
+    )]
+    pub bkg_method: Option<String>,
+    /// Event HDU extension name for Format A `level2.event.fits` (`LAXPC_EVENTS` or `EVENTS`).
+    #[arg(long = "events-extname", value_name = "LAXPC_EVENTS|EVENTS")]
+    pub events_extname: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -850,6 +944,15 @@ pub struct LaxpcGtigenArgs {
     pub output: PathBuf,
     #[arg(long, default_value_t = 3.5, allow_hyphen_values = true)]
     pub elv_min: f64,
+    /// Invert Earth-elevation GTI criterion (`je = -1`, Earth-occultation intervals).
+    #[arg(long, alias = "je")]
+    pub earth_occultation: bool,
+    /// Anode selection for raw event binning (`all`, `layer1`, or comma-separated IDs like `1,2`).
+    #[arg(long, conflicts_with = "layer1_only")]
+    pub anodes: Option<String>,
+    /// Retain only Layer 1 (anodes A1/A2) for raw event binning.
+    #[arg(long)]
+    pub layer1_only: bool,
     #[arg(long)]
     pub user_gti: Option<PathBuf>,
 }
@@ -878,9 +981,26 @@ pub struct LaxpcLightcurveArgs {
     pub bkg_model: Option<PathBuf>,
     #[arg(long)]
     pub single_only: bool,
-    #[arg(long)]
+    #[arg(long, conflicts_with = "anodes")]
     pub layer1_only: bool,
-    /// Energy selection in keV as `EMIN:EMAX` (requires `lxp{10,20,30}.channel` in `--caldb`).
+    /// Anode selection (`all`, `layer1`, or comma-separated anode IDs like `1,2,3`).
+    #[arg(long)]
+    pub anodes: Option<String>,
+    /// Invert Earth-elevation GTI criterion (`je = -1`, Earth-occultation intervals).
+    #[arg(long, alias = "je")]
+    pub earth_occultation: bool,
+    /// 2D background light-curve scaling method (`0`/`standard` or `-2`/`layer1` for `backfitL1.* < 20 keV`).
+    #[arg(
+        long = "bkg-method",
+        visible_alias = "nul",
+        allow_hyphen_values = true,
+        value_name = "0|-2|standard|layer1"
+    )]
+    pub bkg_method: Option<String>,
+    /// Optional output FITS path for background-subtracted light curve (`BACKAPP = T`).
+    #[arg(long = "corr-output", value_name = "FITS")]
+    pub corr_output: Option<PathBuf>,
+    /// Energy selection in keV as `EMIN:EMAX` (requires `lxp{10,20,30}*.channel` in `--caldb`).
     #[arg(long, value_name = "EMIN:EMAX")]
     pub energy_range: Option<String>,
     /// Minimum 1024-scale raw PHA channel.
@@ -913,14 +1033,20 @@ pub struct LaxpcSpectrumArgs {
     pub channels: Option<usize>,
     #[arg(long, default_value_t = 43e-6)]
     pub deadtime: f64,
-    /// LAXPC CALDB directory containing `lxp{10,20,30}.channel` (required for `--energy-range`).
+    /// LAXPC CALDB directory containing `lxp{10,20,30}*.channel` (required for `--energy-range`).
     #[arg(long)]
     pub caldb: Option<PathBuf>,
     #[arg(long)]
     pub single_only: bool,
-    #[arg(long)]
+    #[arg(long, conflicts_with = "anodes")]
     pub layer1_only: bool,
-    /// Energy selection in keV as `EMIN:EMAX` (requires `lxp{10,20,30}.channel` in `--caldb`).
+    /// Anode selection (`all`, `layer1`, or comma-separated anode IDs like `1,2,3`).
+    #[arg(long)]
+    pub anodes: Option<String>,
+    /// Invert Earth-elevation GTI criterion (`je = -1`, Earth-occultation intervals).
+    #[arg(long, alias = "je")]
+    pub earth_occultation: bool,
+    /// Energy selection in keV as `EMIN:EMAX` (requires `lxp{10,20,30}*.channel` in `--caldb`).
     #[arg(long, value_name = "EMIN:EMAX")]
     pub energy_range: Option<String>,
     /// Minimum 1024-scale raw PHA channel.
@@ -982,11 +1108,100 @@ pub struct LaxpcOrbitArgs {
 
 #[cfg(test)]
 mod tests {
-    use super::Cli;
-    use clap::CommandFactory;
+    use super::{Cli, CztiCommand, LaxpcCommand, TopCommand};
+    use clap::{CommandFactory, Parser};
 
     #[test]
     fn verify_clap_cli_invariants() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn parses_m5_cli_flags_for_ui_bary_laxpc_and_czti() {
+        let ui = Cli::try_parse_from([
+            "astrosat",
+            "ui",
+            "--allow-dir",
+            "/caldb",
+            "--allow-dir",
+            "/ephem",
+            "--auth-token",
+            "secret-tok",
+        ])
+        .unwrap();
+        match ui.command {
+            TopCommand::Ui(args) => {
+                assert_eq!(args.allow_dir.len(), 2);
+                assert_eq!(args.auth_token.as_deref(), Some("secret-tok"));
+            }
+            _ => panic!("expected Ui"),
+        }
+
+        let bary = Cli::try_parse_from([
+            "astrosat",
+            "bary",
+            "in.fits",
+            "-o",
+            "out.fits",
+            "--assume-utc",
+            "--leapsec",
+            "tai-utc.dat",
+            "--clock-offset",
+            "-0.25",
+            "--clock-file",
+            "clk.txt",
+        ])
+        .unwrap();
+        match bary.command {
+            TopCommand::Bary(args) => {
+                assert!(args.assume_utc);
+                assert_eq!(args.clock_offset, Some(-0.25));
+                assert!(args.leapsec.is_some());
+                assert!(args.clock_file.is_some());
+            }
+            _ => panic!("expected Bary"),
+        }
+
+        let laxpc = Cli::try_parse_from([
+            "astrosat",
+            "laxpc",
+            "run",
+            "--je",
+            "--nul",
+            "-2",
+            "--events-extname",
+            "EVENTS",
+        ])
+        .unwrap();
+        match laxpc.command {
+            TopCommand::Laxpc {
+                command: LaxpcCommand::Run(args),
+            } => {
+                assert!(args.earth_occultation);
+                assert_eq!(args.bkg_method.as_deref(), Some("-2"));
+                assert_eq!(args.events_extname.as_deref(), Some("EVENTS"));
+            }
+            _ => panic!("expected Laxpc Run"),
+        }
+
+        let czti = Cli::try_parse_from([
+            "astrosat",
+            "czti",
+            "flagbadpix",
+            "-i",
+            "bp1.fits",
+            "bp2.fits",
+            "-o",
+            "merged.fits",
+        ])
+        .unwrap();
+        match czti.command {
+            TopCommand::Czti {
+                command: CztiCommand::Flagbadpix(args),
+            } => {
+                assert_eq!(args.input.len(), 2);
+            }
+            _ => panic!("expected Czti Flagbadpix"),
+        }
     }
 }

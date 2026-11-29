@@ -2,13 +2,13 @@
 
 `astrosat-rs` is a pure-Rust, `rayon`-parallelized redesign of the ISRO AstroSat **CZTI** (Cadmium Zinc Telluride Imager) and **LAXPC** (Large Area X-ray Proportional Counter) Level-1 to Level-2 data processing pipelines and Solar System Barycentric correction toolchain.
 
-Unlike the legacy ISRO software stack—which requires compiling C++ against bundled `cfitsio`, `glog_modified-0.3.2`, and `pil` (`InstallLibs`), compiling Fortran-77/90 monoliths with platform-specific `recl=2880` and byte-swapping assumptions (`laxpcl1.f`, `backshiftv3.f`), and initializing HEASoft (`$HEADAS/headas-init.sh`) for `as1bary`—`astrosat-rs` builds into a self-contained pure-Rust workspace with **zero external C, Fortran, or HEASoft runtime dependencies**.
+Unlike the legacy ISRO software stack—which requires compiling C++ against bundled `cfitsio`, `glog_modified-0.3.2`, and `pil` (`InstallLibs`), compiling standalone Fortran-77/90 programs with compiler-specific `recl=2880` and host-endianness assumptions (`laxpcl1.f`, `backshiftv3.f`), and initializing HEASoft (`$HEADAS/headas-init.sh`) for `as1bary`—`astrosat-rs` builds into a self-contained pure-Rust workspace with **zero external C, Fortran, or HEASoft runtime dependencies**.
 
 ---
 
 ## 1. Workspace Crate Graph
 
-Defined in [`Cargo.toml`](../Cargo.toml) (`edition = "2021"`, `resolver = "2"`, release profile `opt-level = 3`, `lto = "thin"`, `codegen-units = 1`):
+Defined in [`Cargo.toml`](../Cargo.toml) (`edition = "2021"`, `resolver = "2"`, `rust-version = "1.88"`, release profile `opt-level = 3`, `lto = "thin"`, `codegen-units = 1`):
 
 ```text
                        ┌────────────────────┐
@@ -18,30 +18,38 @@ Defined in [`Cargo.toml`](../Cargo.toml) (`edition = "2021"`, `resolver = "2"`, 
         ┌───────────────────┘   │       └───────────────────┐
         ▼                       ▼                           ▼
 ┌───────────────┐       ┌───────────────┐           ┌───────────────┐
-│ astrosat-czti │       │ astrosat-laxpc│           │ astrosat-bench│
-│ (3-stage CZTI │       │ (LaxpcSoft    │           │ (throughput & │
-│  L1 -> L2)    │       │  L1 -> L2)    │           │  RSS suite)   │
-└───────┬───────┘       └───────┬───────┘           └───────┬───────┘
-        │                       │                           │
-        └───────────┬───────────┴───────────────────────────┘
+│  astrosat-ui  │       │ astrosat-bench│           │               │
+│ (AstroSat     │       │ (throughput & │           │               │
+│  Studio UI)   │       │  RSS suite)   │           │               │
+└───────┬───────┘       └───────┬───────┘           │               │
+        ├───────────────────────┤                   │               │
+        ▼                       ▼                   ▼               ▼
+┌───────────────┐       ┌───────────────┐
+│ astrosat-czti │       │ astrosat-laxpc│
+│ (3-stage CZTI │       │ (LaxpcSoft    │
+│  L1 -> L2)    │       │  L1 -> L2)    │
+└───────┬───────┘       └───────┬───────┘
+        │                       │
+        └───────────┬───────────┘
                     ▼
             ┌───────────────┐
             │ astrosat-core │  Timing, TCT, GTI, MKF, Orbit, Bary, CALDB CIF
             └───────┬───────┘
                     ▼
             ┌───────────────┐
-            │ astrosat-fits │  Zero-copy memmap2 FITS 4.0 + CHECKSUM + OGIP
+            │ astrosat-fits │  Zero-copy memmap2 FITS 4.0 + gzip + CHECKSUM + OGIP
             └───────────────┘
 ```
 
 | Crate | Path | Responsibility | Key External Crates |
 | :--- | :--- | :--- | :--- |
-| `astrosat-fits` | [`crates/astrosat-fits/`](../crates/astrosat-fits/Cargo.toml) | Memory-mapped FITS 4.0 parser/writer, Seaman/Pence checksums, `BINTABLE`/`IMAGE`, OGIP product builders & validator | `memmap2`, `thiserror` |
-| `astrosat-core` | [`crates/astrosat-core/`](../crates/astrosat-core/Cargo.toml) | AstroSat `MJDREFI=55197` timing, leap seconds, CZTI/LAXPC TCT, `GtiSet`, `MkfTable`, `OrbitTable`, `bary`, `CaldbIndex` | `astrosat-fits`, `rayon`, `chrono`, `serde`, `thiserror` |
-| `astrosat-czti` | [`crates/astrosat-czti/`](../crates/astrosat-czti/Cargo.toml) | Full 3-stage CZTI Level-1 -> Level-2 pipeline (`science2event` through `bindata` / `.rsp` + `addspec`) | `astrosat-fits`, `astrosat-core`, `rayon`, `rustfft`, `num-complex`, `flate2`, `serde`, `thiserror` |
+| `astrosat-fits` | [`crates/astrosat-fits/`](../crates/astrosat-fits/Cargo.toml) | Memory-mapped FITS 4.0 parser/writer, transparent gzip & `HIERARCH`, Seaman/Pence checksums, `BINTABLE`/`IMAGE`, OGIP builders & validator | `memmap2`, `flate2`, `thiserror` |
+| `astrosat-core` | [`crates/astrosat-core/`](../crates/astrosat-core/Cargo.toml) | AstroSat `MJDREFI=55197` timing, leap seconds, CZTI/LAXPC TCT, `GtiSet`, `MkfTable`, `OrbitTable`, `bary`, `CaldbIndex` | `astrosat-fits`, `memmap2`, `rayon`, `chrono`, `serde`, `thiserror` |
+| `astrosat-czti` | [`crates/astrosat-czti/`](../crates/astrosat-czti/Cargo.toml) | Full 3-stage CZTI Level-1 -> Level-2 pipeline (`science2event` through `bindata` / `.rsp` + `addspec` + `flagbadpix`) | `astrosat-fits`, `astrosat-core`, `rayon`, `rustfft`, `num-complex`, `flate2`, `serde`, `thiserror` |
 | `astrosat-laxpc` | [`crates/astrosat-laxpc/`](../crates/astrosat-laxpc/Cargo.toml) | Full LAXPC10/20/30 Level-1 -> Level-2 pipeline (`frames`, `ea`, `bb`, `gti`, `products`, `background`) | `astrosat-fits`, `astrosat-core`, `rayon`, `serde`, `serde_json`, `thiserror`, `tracing` |
-| `astrosat-cli` | [`crates/astrosat-cli/`](../crates/astrosat-cli/Cargo.toml) | Unified standalone `astrosat` binary CLI (`czti`, `laxpc`, `bary`, `inspect`, `validate`, `timing`), TOML/JSON config loader | All library crates, `clap`, `anyhow`, `rayon`, `serde_json`, `tempfile`, `tracing`, `tracing-subscriber` |
-| `astrosat-bench` | [`crates/astrosat-bench/`](../crates/astrosat-bench/Cargo.toml) | Reproducible latency, throughput, `rayon` scaling, and `/proc/self/status` `VmHWM` peak RSS benchmarking harness | All library crates, `clap`, `anyhow`, `rayon`, `serde_json`, `tempfile` |
+| `astrosat-ui` | [`crates/astrosat-ui/`](../crates/astrosat-ui/Cargo.toml) | Embedded offline AstroSat Studio web workbench & REST API (`tiny_http`, inline static assets, FITS inspector, plots, pulse search, job runner) | `astrosat-fits`, `astrosat-core`, `astrosat-czti`, `astrosat-laxpc`, `tiny_http`, `anyhow`, `serde`, `serde_json`, `rayon`, `chrono`, `tracing` |
+| `astrosat-cli` | [`crates/astrosat-cli/`](../crates/astrosat-cli/Cargo.toml) | Unified standalone `astrosat` binary CLI (`czti`, `laxpc`, `bary`, `inspect`, `validate`, `timing`, `ui`), TOML/JSON config loader | All library crates + `astrosat-ui`, `clap`, `anyhow`, `rayon`, `serde_json`, `tempfile`, `tracing`, `tracing-subscriber` |
+| `astrosat-bench` | [`crates/astrosat-bench/`](../crates/astrosat-bench/Cargo.toml) | Reproducible synthetic and real-data latency, throughput, `rayon` scaling, and peak RSS benchmarking harness | `astrosat-fits`, `astrosat-core`, `astrosat-czti`, `astrosat-laxpc`, `clap`, `anyhow`, `rayon`, `serde_json`, `tempfile` |
 
 ---
 

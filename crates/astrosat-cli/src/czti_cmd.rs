@@ -13,33 +13,33 @@ use astrosat_czti::evtclean::{evtclean_quad, EvtCleanConfig};
 use astrosat_czti::evtencor::{evtencor_quad, EvtEnCorConfig};
 use astrosat_czti::fits_io::{
     extract_mkf_rpy_rad, read_aux_tables, read_badpix_fits, read_czti_gtis, read_l1_quad_packets,
-    read_l2_event_file, read_temp_extension, write_aspect_file, write_badpix_file,
-    write_bunch_file, write_dph_file, write_dpi_file, write_gti_file, write_l2_event_file,
-    write_livetime_file, write_sky_image_file, CztiCaldb, CztiObsMeta, EventFileWriteOpts,
+    read_l2_event_file, read_temp_extension, write_aspect_file, write_bunch_file, write_dph_file,
+    write_dpi_file, write_gti_file, write_l2_event_file, write_livetime_file, write_sky_image_file,
+    CztiCaldb, CztiObsMeta, EventFileWriteOpts,
 };
 use astrosat_czti::gaas::compute_quad_aspect;
 use astrosat_czti::gtigen::{
     generate_czti_gtis, intervals_from_mkf_mask, parse_mkf_threshold_text, parse_user_gti_text,
-    subtract_intervals, GtiGenConfig,
+    GtiGenConfig, MkfThresholds,
 };
 use astrosat_czti::image::{
     balanced_cross_correlation, balanced_cross_correlation_from_mask, combine_sky_images,
     fft_cross_correlation, ImageAlgorithm,
 };
-use astrosat_czti::noiseclean::{
-    eventsep_quad, flickpixclean_quad_with_gti, heavybunchclean_quad_with_exposure,
-    noisypixclean_quad, superbunchclean_quad, NoiseCleanConfig,
-};
+use astrosat_czti::noiseclean::NoiseCleanConfig;
 use astrosat_czti::pha2energy::{pha2energy_quad, QuadTempSeries};
 use astrosat_czti::pipeline::{
-    run_pipeline, run_science2event, CztiPipelineConfig, CztiPipelineSummary,
+    discover_l2_prefix_in_dir, run_pipeline, run_science2event, CztiPipelineConfig,
+    CztiPipelineSummary,
 };
-use astrosat_czti::pixclean::{pixclean_quad, PixCleanConfig};
+use astrosat_czti::pixclean::PixCleanConfig;
 use astrosat_czti::science2event::{decode_quad_packets, Science2EventConfig};
-use astrosat_czti::stages::{run_addspec, run_bindata};
+use astrosat_czti::stages::{
+    run_addspec, run_bindata_with_summary, run_clean_stage, run_flagbadpix, CleanStageConfig,
+};
 use astrosat_czti::types::{
-    pix_flag, BadpixTable, BunchTable, EventSelectionAlgo, GtiType, QuadAspect, QuadEvents,
-    QuadLivetime, TempTable, NUM_QUADS, PIXELS_PER_QUAD, QUAD_DIM,
+    pix_flag, BunchTable, EventSelectionAlgo, GtiType, QuadAspect, QuadEvents, QuadLivetime,
+    TempTable, NUM_QUADS, QUAD_DIM,
 };
 use astrosat_fits::FitsFile;
 use clap::ArgMatches;
@@ -49,8 +49,8 @@ use serde::Serialize;
 use crate::cli::{
     is_cli_arg, resolve_flag, CztiAddspecArgs, CztiAlgoArg, CztiBindataArgs, CztiBunchcleanArgs,
     CztiCleanArgs, CztiCommand, CztiDataselArgs, CztiDecodeArgs, CztiDpigenArgs, CztiEvtcleanArgs,
-    CztiEvtencorArgs, CztiGaasArgs, CztiGtiTypeArg, CztiGtigenArgs, CztiImageAlgoArg,
-    CztiImageArgs, CztiOutputTypeArg, CztiPha2energyArgs, CztiRunArgs,
+    CztiEvtencorArgs, CztiFlagbadpixArgs, CztiGaasArgs, CztiGtiTypeArg, CztiGtigenArgs,
+    CztiImageAlgoArg, CztiImageArgs, CztiOutputTypeArg, CztiPha2energyArgs, CztiRunArgs,
 };
 use crate::config::CztiFileConfig;
 use crate::output::OutputMode;
@@ -96,6 +96,7 @@ struct CztiBindataReport {
     ra_deg: f64,
     dec_deg: f64,
     outputs: Vec<PathBuf>,
+    warnings: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -104,6 +105,13 @@ struct CztiAddspecReport {
     out_pha: PathBuf,
     out_rsp: Option<PathBuf>,
     exposure_sec: f64,
+}
+
+#[derive(Debug, Serialize)]
+struct CztiFlagbadpixReport {
+    inputs: usize,
+    output: PathBuf,
+    quad_bad_pixels: [usize; NUM_QUADS],
 }
 
 pub fn dispatch_czti(
@@ -237,6 +245,9 @@ pub fn dispatch_czti(
                     r.dec_deg,
                     r.outputs.len(),
                 );
+                for w in &r.warnings {
+                    println!("  WARNING: {w}");
+                }
             })?;
         }
         CztiCommand::Addspec(args) => {
@@ -250,6 +261,17 @@ pub fn dispatch_czti(
                 );
             })?;
         }
+        CztiCommand::Flagbadpix(args) => {
+            let res = run_czti_flagbadpix(args)?;
+            out.emit(&res, |r| {
+                println!(
+                    "CZTI Flagbadpix ({} input(s)): Q0..Q3 bad={:?} -> {}",
+                    r.inputs,
+                    r.quad_bad_pixels,
+                    r.output.display()
+                );
+            })?;
+        }
     }
     Ok(())
 }
@@ -259,32 +281,64 @@ fn run_czti_full(
     fc: &CztiFileConfig,
     matches: &ArgMatches,
 ) -> Result<CztiPipelineSummary> {
+    let entry_stage = if is_cli_arg(matches, "entry_stage") {
+        args.entry_stage
+    } else {
+        fc.entry_stage.unwrap_or(args.entry_stage)
+    };
+    let exit_stage = if is_cli_arg(matches, "exit_stage") {
+        args.exit_stage
+    } else {
+        fc.exit_stage.unwrap_or(args.exit_stage)
+    };
+    if !(1..=3).contains(&entry_stage) || !(1..=3).contains(&exit_stage) || entry_stage > exit_stage
+    {
+        bail!(
+            "invalid CZTI stage range entry_stage={entry_stage} exit_stage={exit_stage} (require 1 <= entry <= exit <= 3)"
+        );
+    }
+
+    let gti_type = if let Some(gt) = args.gti_type {
+        match gt {
+            CztiGtiTypeArg::Quad => GtiType::Quad,
+            CztiGtiTypeArg::Common => GtiType::Common,
+        }
+    } else if let Some(ref s) = fc.gti_type {
+        GtiType::parse(s).context("invalid czti.gti_type in config")?
+    } else {
+        GtiType::Quad
+    };
+
     let input_dir = args.input.clone().or_else(|| fc.input_dir.clone());
     let discovered = input_dir.as_deref().map(discover_czti_l1).transpose()?;
+    let l2_discovered = if entry_stage >= 2 {
+        args.l2_dir.as_deref().map(discover_czti_l1).transpose()?
+    } else {
+        None
+    };
 
-    let m0 = args
+    let m0_opt = args
         .m0
         .clone()
         .or_else(|| fc.l1_m0_file.clone())
-        .or_else(|| discovered.as_ref().and_then(|d| d.m0.clone()))
-        .context("missing CZTI modeM0 L1 FITS; pass --m0 <file> or --input <czti_l1_dir>")?;
+        .or_else(|| discovered.as_ref().and_then(|d| d.m0.clone()));
     let ss = args
         .ss
         .clone()
         .or_else(|| fc.l1_ss_file.clone())
         .or_else(|| discovered.as_ref().and_then(|d| d.ss.clone()));
-    let tct = args
+    let tct_opt = args
         .tct
         .clone()
         .or_else(|| fc.tct_file.clone())
-        .or_else(|| discovered.as_ref().and_then(|d| d.tct.clone()))
-        .context("missing CZTI .tct file; pass --tct <file> or --input <czti_l1_dir>")?;
+        .or_else(|| discovered.as_ref().and_then(|d| d.tct.clone()));
     let mkf = args
         .mkf
         .clone()
         .or_else(|| fc.mkf_file.clone())
         .or_else(|| discovered.as_ref().and_then(|d| d.mkf.clone()))
-        .context("missing CZTI .mkf file; pass --mkf <file> or --input <czti_l1_dir>")?;
+        .or_else(|| l2_discovered.as_ref().and_then(|d| d.mkf.clone()))
+        .context("missing CZTI .mkf file; pass --mkf <file> or --input/--l2-dir <dir>")?;
     let caldb = args
         .caldb
         .clone()
@@ -296,33 +350,77 @@ fn run_czti_full(
         .or_else(|| fc.output_dir.clone())
         .unwrap_or_else(|| PathBuf::from("czti_l2_out"));
 
-    let mut cfg = CztiPipelineConfig::new(m0, ss, tct, mkf, caldb, output_dir);
-    cfg.output_prefix = args.prefix.clone().or_else(|| fc.output_prefix.clone());
-    cfg.mkf_threshold_file = args
-        .mkf_thresholds
-        .clone()
-        .or_else(|| fc.mkf_threshold_file.clone())
-        .or_else(|| discovered.as_ref().and_then(|d| d.mkf_thresholds.clone()));
-    cfg.user_gti_file = args.user_gti.clone().or_else(|| fc.user_gti_file.clone());
-    cfg.entry_stage = if is_cli_arg(matches, "entry_stage") {
-        args.entry_stage
+    let mut cfg = if entry_stage == 1 {
+        let m0 = m0_opt
+            .context("missing CZTI modeM0 L1 FITS; pass --m0 <file> or --input <czti_l1_dir>")?;
+        let tct = tct_opt
+            .context("missing CZTI .tct file; pass --tct <file> or --input <czti_l1_dir>")?;
+        CztiPipelineConfig::new(m0, ss, tct, mkf, caldb, output_dir)
     } else {
-        fc.entry_stage.unwrap_or(args.entry_stage)
-    };
-    cfg.exit_stage = if is_cli_arg(matches, "exit_stage") {
-        args.exit_stage
-    } else {
-        fc.exit_stage.unwrap_or(args.exit_stage)
+        let l2_input_dir = args.l2_dir.clone().or_else(|| input_dir.clone());
+        let mut c = CztiPipelineConfig::new_l2(entry_stage, l2_input_dir, mkf, caldb, output_dir);
+        if let Some(m0) = m0_opt {
+            c.l1_m0_file = m0;
+        }
+        if let Some(tct) = tct_opt {
+            c.tct_file = tct;
+        }
+        c.l1_ss_file = ss;
+        c.l2_bc_evt_file = args.bc_evt.clone();
+        c.l2_clean_evt_file = args.clean_evt.clone();
+        c
     };
 
-    if let Some(gt) = args.gti_type {
-        cfg.gti_type = match gt {
-            CztiGtiTypeArg::Quad => GtiType::Quad,
-            CztiGtiTypeArg::Common => GtiType::Common,
-        };
-    } else if let Some(ref s) = fc.gti_type {
-        cfg.gti_type = GtiType::parse(s).context("invalid czti.gti_type in config")?;
+    cfg.entry_stage = entry_stage;
+    cfg.exit_stage = exit_stage;
+    cfg.gti_type = gti_type;
+    cfg.output_prefix = args.prefix.clone().or_else(|| fc.output_prefix.clone());
+    if cfg.output_prefix.is_none()
+        && entry_stage >= 2
+        && cfg.l1_m0_file.as_os_str().is_empty()
+        && cfg.l2_bc_evt_file.is_none()
+        && cfg.l2_clean_evt_file.is_none()
+    {
+        cfg.output_prefix = cfg
+            .l2_input_dir
+            .as_deref()
+            .and_then(|d| discover_l2_prefix_in_dir(d, entry_stage, cfg.gti_type));
     }
+
+    let discovered_thresh = discovered
+        .as_ref()
+        .and_then(|d| d.mkf_thresholds.clone())
+        .or_else(|| {
+            l2_discovered
+                .as_ref()
+                .and_then(|d| d.mkf_thresholds.clone())
+        });
+    if is_cli_arg(matches, "mkf_thresholds") {
+        cfg.mkf_threshold_file = args.mkf_thresholds.clone();
+    } else if is_cli_arg(matches, "transients") {
+        cfg.gtigen = GtiGenConfig::transients();
+        cfg.mkf_threshold_file = None;
+    } else if is_cli_arg(matches, "no_transients") {
+        cfg.mkf_threshold_file = fc.mkf_threshold_file.clone().or(discovered_thresh);
+    } else if let Some(p) = fc.mkf_threshold_file.clone() {
+        cfg.mkf_threshold_file = Some(p);
+    } else if fc.transients == Some(true) {
+        cfg.gtigen = GtiGenConfig::transients();
+        cfg.mkf_threshold_file = None;
+    } else {
+        cfg.mkf_threshold_file = discovered_thresh;
+    }
+
+    cfg.user_gti_file = args.user_gti.clone().or_else(|| fc.user_gti_file.clone());
+    let write_double_evt = resolve_flag(
+        matches,
+        "write_double_evt",
+        "no_write_double_evt",
+        fc.write_double_evt,
+        false,
+    );
+    cfg.pixclean.write_double_evt = write_double_evt;
+    cfg.noiseclean.write_double_evt = write_double_evt;
 
     if let Some(al) = args.algo {
         cfg.evt_sel_algo = match al {
@@ -656,7 +754,12 @@ fn run_czti_pha2energy(args: &CztiPha2energyArgs) -> Result<CztiStageCountsRepor
         .enumerate()
         .for_each(|(q, ev)| pha2energy_quad(ev, &temps[q], &gain_offsets[q], &ebounds));
 
-    let counts = [quads[0].len(), quads[1].len(), quads[2].len(), quads[3].len()];
+    let counts = [
+        quads[0].len(),
+        quads[1].len(),
+        quads[2].len(),
+        quads[3].len(),
+    ];
     ensure_parent_dir(&args.output)?;
     write_l2_event_file(
         &args.output,
@@ -667,6 +770,7 @@ fn run_czti_pha2energy(args: &CztiPha2energyArgs) -> Result<CztiStageCountsRepor
         &temp,
         &gtis,
         &EventFileWriteOpts {
+            ncompat: meta.ncompat,
             gaincor_applied,
             pixel_exposure: pix_exp,
             ..Default::default()
@@ -688,6 +792,8 @@ fn run_czti_gtigen(args: &CztiGtigenArgs) -> Result<CztiGtiReport> {
     let rules = if let Some(ref tf) = args.mkf_thresholds {
         let txt = fs::read_to_string(tf)?;
         parse_mkf_threshold_text(&txt)
+    } else if args.transients {
+        MkfThresholds::transients()
     } else {
         GtiGenConfig::default().thresholds
     };
@@ -722,7 +828,11 @@ fn run_czti_gtigen(args: &CztiGtigenArgs) -> Result<CztiGtiReport> {
         &mkf_gti,
         &m0_gtis.common,
         &m0_gtis.quad,
-        if m0_bti.is_empty() { None } else { Some(&m0_bti) },
+        if m0_bti.is_empty() {
+            None
+        } else {
+            Some(&m0_bti)
+        },
         user_gti.as_deref(),
         args.min_exposure,
     )?;
@@ -817,6 +927,7 @@ fn run_czti_datasel(args: &CztiDataselArgs) -> Result<CztiStageCountsReport> {
                 CztiGtiTypeArg::Quad => GtiType::Quad,
                 CztiGtiTypeArg::Common => GtiType::Common,
             }),
+            ncompat: meta.ncompat,
             gaincor_applied,
             pixel_exposure: pix_exp,
             ..Default::default()
@@ -832,147 +943,48 @@ fn run_czti_datasel(args: &CztiDataselArgs) -> Result<CztiStageCountsReport> {
 }
 
 fn run_czti_clean(args: &CztiCleanArgs) -> Result<CztiStageCountsReport> {
-    let (meta, quads, mut gtis, pix_exp_opt, gaincor_applied) = read_l2_event_file(&args.input)?;
-    let (veto, ssm, temp) = read_aux_tables(&args.input);
-    let caldb = CztiCaldb::open(&args.caldb)?;
-    let caldb_bp = caldb.read_badpix(meta.tstart)?;
-    let pix_exp = pix_exp_opt.unwrap_or_else(|| {
-        [
-            vec![1.0; PIXELS_PER_QUAD],
-            vec![1.0; PIXELS_PER_QUAD],
-            vec![1.0; PIXELS_PER_QUAD],
-            vec![1.0; PIXELS_PER_QUAD],
-        ]
-    });
-    let livetimes = args
-        .livetime
-        .as_deref()
-        .map(read_livetime_file)
-        .transpose()?
-        .unwrap_or_else(|| default_livetimes(&quads));
-    let bunches = args
-        .bunch
-        .as_deref()
-        .map(read_bunch_file)
-        .transpose()?
-        .unwrap_or_default();
-
-    let pc_cfg = PixCleanConfig::default();
-    let nc_cfg = NoiseCleanConfig::default();
-
-    let per_q: Vec<_> = (0..NUM_QUADS)
-        .into_par_iter()
-        .map(|q| {
-            let qgti = match args.gti_type {
-                CztiGtiTypeArg::Common => &gtis.common,
-                CztiGtiTypeArg::Quad => &gtis.quad[q],
-            };
-            match args.algo {
-                CztiAlgoArg::Default => {
-                    let pc = pixclean_quad(
-                        &quads[q],
-                        &livetimes[q],
-                        qgti,
-                        &caldb_bp.flags[q],
-                        &pix_exp[q],
-                        &pc_cfg,
-                    );
-                    (
-                        pc.single_events,
-                        pc.livetime,
-                        pc.badpix_flags,
-                        pc.pixel_exposure,
-                        Vec::new(),
-                    )
-                }
-                CztiAlgoArg::Generalized => {
-                    let gc = caldb.read_gaincor_lld_uld(q, meta.tstart).ok();
-                    let lld = gc.map(|g| g.lld).unwrap_or_else(|| vec![0i16; PIXELS_PER_QUAD]);
-                    let np = noisypixclean_quad(&quads[q], &caldb_bp.flags[q], &pix_exp[q], &nc_cfg);
-                    let sb = superbunchclean_quad(&np.events, &bunches[q], &livetimes[q], &nc_cfg);
-                    let (hb_ev, hb_pexp) = heavybunchclean_quad_with_exposure(
-                        &sb.events,
-                        &bunches[q],
-                        &lld,
-                        &np.pixel_exposure,
-                        &nc_cfg,
-                    );
-                    let fp = flickpixclean_quad_with_gti(
-                        &hb_ev,
-                        &np.badpix_flags,
-                        &hb_pexp,
-                        Some(qgti),
-                        &nc_cfg,
-                    );
-                    let (mut singles, _) = eventsep_quad(&fp.events, nc_cfg.double_time_sec);
-                    if !sb.bti_intervals.is_empty() {
-                        let updated_gti = subtract_intervals(qgti, &sb.bti_intervals);
-                        singles.exposure =
-                            updated_gti.iter().map(|&(a, b)| (b - a).max(0.0)).sum();
-                    }
-                    (
-                        singles,
-                        sb.livetime,
-                        fp.badpix_flags,
-                        fp.pixel_exposure,
-                        sb.bti_intervals,
-                    )
-                }
-            }
-        })
-        .collect();
-
-    let mut out_q = Vec::with_capacity(NUM_QUADS);
-    let mut out_lv = Vec::with_capacity(NUM_QUADS);
-    let mut out_bp = BadpixTable::default();
-    let mut out_pe: [Vec<f64>; NUM_QUADS] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
-    for (q, (ev, lv, bp, pe, bti)) in per_q.into_iter().enumerate() {
-        out_q.push(ev);
-        out_lv.push(lv);
-        out_bp.flags[q] = bp;
-        out_pe[q] = pe;
-        if !bti.is_empty() {
-            gtis.quad[q] = subtract_intervals(&gtis.quad[q], &bti);
-        }
-    }
-
-    let q_arr = into_quad_array(out_q);
-    let lv_arr = into_quad_array(out_lv);
-    let counts = [q_arr[0].len(), q_arr[1].len(), q_arr[2].len(), q_arr[3].len()];
-
-    ensure_parent_dir(&args.output)?;
-    write_l2_event_file(
-        &args.output,
-        &meta,
-        &q_arr,
-        &veto,
-        &ssm,
-        &temp,
-        &gtis,
-        &EventFileWriteOpts {
-            ncompat: matches!(args.algo, CztiAlgoArg::Generalized).then_some(1),
-            gaincor_applied,
-            pixel_exposure: Some(out_pe),
+    let algo = match args.algo {
+        CztiAlgoArg::Default => EventSelectionAlgo::Default,
+        CztiAlgoArg::Generalized => EventSelectionAlgo::Generalized,
+    };
+    let gti_type = match args.gti_type {
+        CztiGtiTypeArg::Common => GtiType::Common,
+        CztiGtiTypeArg::Quad => GtiType::Quad,
+    };
+    let cfg = CleanStageConfig {
+        algo,
+        gti_type,
+        gti_file: args.gti.clone(),
+        bunch_file: args.bunch.clone(),
+        livetime_file: args.livetime.clone(),
+        out_double_evt: args.out_double_evt.clone(),
+        out_livetime: args.out_livetime.clone(),
+        out_badpix: args.out_badpix.clone(),
+        pixclean: PixCleanConfig {
+            write_double_evt: args.write_double_evt,
             ..Default::default()
         },
-    )?;
-
+        noiseclean: NoiseCleanConfig {
+            write_double_evt: args.write_double_evt,
+            ..Default::default()
+        },
+    };
+    let summary = run_clean_stage(&args.input, &args.caldb, &args.output, &cfg)?;
     let mut extra = Vec::new();
-    if let Some(ref bp_path) = args.out_badpix {
-        ensure_parent_dir(bp_path)?;
-        write_badpix_file(bp_path, &meta, &out_bp)?;
-        extra.push(bp_path.clone());
+    if let Some(p) = summary.double_evt_path {
+        extra.push(p);
     }
-    if let Some(ref lv_path) = args.out_livetime {
-        ensure_parent_dir(lv_path)?;
-        write_livetime_file(lv_path, &meta, &lv_arr)?;
-        extra.push(lv_path.clone());
+    if let Some(p) = summary.badpix_path {
+        extra.push(p);
+    }
+    if let Some(p) = summary.livetime_path {
+        extra.push(p);
     }
 
     Ok(CztiStageCountsReport {
         stage: "clean",
-        output: args.output.clone(),
-        quad_events: counts,
+        output: summary.output_evt,
+        quad_events: summary.quad_events,
         extra_outputs: extra,
     })
 }
@@ -1015,6 +1027,7 @@ fn run_czti_evtencor(args: &CztiEvtencorArgs) -> Result<CztiStageCountsReport> {
         &temp,
         &gtis,
         &EventFileWriteOpts {
+            ncompat: meta.ncompat,
             gaincor_applied: true,
             lld_cut: cfg.apply_lld,
             uld_cut: cfg.apply_uld,
@@ -1069,6 +1082,7 @@ fn run_czti_evtclean(args: &CztiEvtcleanArgs) -> Result<CztiStageCountsReport> {
         &temp,
         &gtis,
         &EventFileWriteOpts {
+            ncompat: meta.ncompat,
             gaincor_applied,
             pixel_exposure: pix_exp,
             ..Default::default()
@@ -1125,7 +1139,10 @@ fn run_czti_dpigen(args: &CztiDpigenArgs) -> Result<CztiDpigenReport> {
 
 fn run_czti_image(args: &CztiImageArgs) -> Result<CztiImageReport> {
     if args.oversampling == 0 || args.oversampling > 64 {
-        bail!("--oversampling must be in 1..=64, got {}", args.oversampling);
+        bail!(
+            "--oversampling must be in 1..=64, got {}",
+            args.oversampling
+        );
     }
     let meta = CztiObsMeta::from_fits(&args.dpi)?;
     let dpi_fits = FitsFile::open(&args.dpi)?;
@@ -1253,7 +1270,7 @@ fn run_czti_bindata(args: &CztiBindataArgs) -> Result<CztiBindataReport> {
         ..Default::default()
     };
 
-    let outputs = run_bindata(
+    let bd = run_bindata_with_summary(
         &args.input,
         &args.mkf,
         &args.badpix,
@@ -1269,7 +1286,23 @@ fn run_czti_bindata(args: &CztiBindataArgs) -> Result<CztiBindataReport> {
     Ok(CztiBindataReport {
         ra_deg,
         dec_deg,
-        outputs,
+        outputs: bd.output_paths,
+        warnings: bd.warnings,
+    })
+}
+
+fn run_czti_flagbadpix(args: &CztiFlagbadpixArgs) -> Result<CztiFlagbadpixReport> {
+    let merged = run_flagbadpix(&args.input, &args.output)?;
+    let quad_bad_pixels = [0, 1, 2, 3].map(|q| {
+        merged.flags[q]
+            .iter()
+            .filter(|&&f| f > pix_flag::GOOD)
+            .count()
+    });
+    Ok(CztiFlagbadpixReport {
+        inputs: args.input.len(),
+        output: args.output.clone(),
+        quad_bad_pixels,
     })
 }
 
@@ -1321,7 +1354,9 @@ fn read_bunch_file(path: &Path) -> Result<[BunchTable; NUM_QUADS]> {
     let fits = FitsFile::open(path)?;
     let mut vec = Vec::with_capacity(NUM_QUADS);
     for q in 0..NUM_QUADS {
-        let h = fits.hdu_by_name(&format!("Q{q}")).or_else(|_| fits.hdu(q + 1))?;
+        let h = fits
+            .hdu_by_name(&format!("Q{q}"))
+            .or_else(|_| fits.hdu(q + 1))?;
         let bt = h.as_bintable()?;
         vec.push(BunchTable {
             quad_id: q as u8,
@@ -1345,38 +1380,6 @@ fn read_bunch_file(path: &Path) -> Result<[BunchTable; NUM_QUADS]> {
     Ok(into_quad_array(vec))
 }
 
-fn read_livetime_file(path: &Path) -> Result<[QuadLivetime; NUM_QUADS]> {
-    let fits = FitsFile::open(path)?;
-    let mut vec = Vec::with_capacity(NUM_QUADS);
-    for q in 0..NUM_QUADS {
-        let h = fits.hdu_by_name(&format!("Q{q}")).or_else(|_| fits.hdu(q + 1))?;
-        let bt = h.as_bintable()?;
-        let binsize = h.header().get_f64("LV_BINSIZE").unwrap_or(1.0);
-        vec.push(QuadLivetime {
-            quad_id: q as u8,
-            time: bt.read_col_f64("TIME")?,
-            fracexp: bt.read_col_f64("FRACEXP")?,
-            binsize,
-        });
-    }
-    Ok(into_quad_array(vec))
-}
-
-fn default_livetimes(quads: &[QuadEvents; NUM_QUADS]) -> [QuadLivetime; NUM_QUADS] {
-    let mk = |q: usize| {
-        let t0 = quads[q].tstart.floor();
-        let t1 = quads[q].tstop.ceil().max(t0 + 1.0);
-        let n = ((t1 - t0) as usize).max(1);
-        QuadLivetime {
-            quad_id: q as u8,
-            time: (0..n).map(|i| t0 + (i as f64) + 0.5).collect(),
-            fracexp: vec![1.0; n],
-            binsize: 1.0,
-        }
-    };
-    [mk(0), mk(1), mk(2), mk(3)]
-}
-
 fn read_quad_aspect(path_or_dir: &Path, q: usize) -> Result<QuadAspect> {
     let target = if path_or_dir.is_dir() {
         let mut found = None;
@@ -1388,9 +1391,7 @@ fn read_quad_aspect(path_or_dir: &Path, q: usize) -> Result<QuadAspect> {
                 break;
             }
         }
-        found.with_context(|| {
-            format!("no *aspect_Q{q} file found in {}", path_or_dir.display())
-        })?
+        found.with_context(|| format!("no *aspect_Q{q} file found in {}", path_or_dir.display()))?
     } else if q > 0 {
         let s = path_or_dir.to_string_lossy();
         if s.contains("aspect_Q0") {
@@ -1448,11 +1449,17 @@ fn print_czti_run_human(s: &CztiPipelineSummary) {
         s.obs_id.as_deref().unwrap_or("-")
     );
     println!("  Stage 1 Raw Events        : {:?}", s.stage1_raw_events);
-    println!("  Stage 1 Bunchclean Events : {:?}", s.stage1_bunchclean_events);
+    println!(
+        "  Stage 1 Bunchclean Events : {:?}",
+        s.stage1_bunchclean_events
+    );
     println!("  Stage 2 Clean Events      : {:?}", s.stage2_clean_events);
     println!("  Quad Exposures (s)        : {:.2?}", s.quad_exposures_sec);
     if let Some(ref p) = s.clean_evt_path {
         println!("  Clean Event FITS          : {}", p.display());
+    }
+    if let Some(ref p) = s.double_evt_path {
+        println!("  Double Event FITS         : {}", p.display());
     }
     if let Some(ref p) = s.gti_path {
         println!("  GTI FITS                  : {}", p.display());
@@ -1467,4 +1474,7 @@ fn print_czti_run_human(s: &CztiPipelineSummary) {
         s.lightcurve_paths.len(),
         s.response_paths.len()
     );
+    for w in &s.warnings {
+        println!("  WARNING: {w}");
+    }
 }

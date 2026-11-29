@@ -14,6 +14,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -23,18 +24,28 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fits_reader import read_fits
 
-ASTROSAT_BIN = "/mnt/d/ISRO/target/release/astrosat"
-LAXPCL1_BIN = "/mnt/d/ISRO/.tmp/legacy_bins/laxpc/laxpcl1.e"
-BACKSHIFT_BIN = "/mnt/d/ISRO/.tmp/legacy_bins/laxpc/backshiftv3.e"
-FITSVERIFY_BIN = "/mnt/d/ISRO/.toolchain/bin/fitsverify"
+REPO_ROOT = str(Path(__file__).resolve().parent.parent)
+TARGET_DIR = os.environ.get("CARGO_TARGET_DIR", os.path.join(REPO_ROOT, "target"))
+DATA_ROOT = os.environ.get("ASTROSAT_TEST_DATA", os.path.join(REPO_ROOT, "data"))
+TMP_BASE = os.environ.get("ASTROSAT_WORK_DIR") or os.environ.get("TMPDIR") or tempfile.gettempdir()
 
-REF_SRC = "/mnt/d/ISRO/data/ref_src/laxpc"
-CALDB_DIR = "/mnt/d/ISRO/data/caldb/laxpc"
-CRAB_L1_DIR = "/mnt/d/ISRO/data/sample/laxpc_l1/20160107_G02_010T01_9000000252_level1"
+ASTROSAT_BIN = os.environ.get("ASTROSAT_BIN", os.path.join(TARGET_DIR, "release", "astrosat"))
+LAXPCL1_BIN = os.environ.get("LAXPCL1_BIN", os.path.join(TMP_BASE, "legacy_bins", "laxpc", "laxpcl1.e"))
+BACKSHIFT_BIN = os.environ.get("BACKSHIFT_BIN", os.path.join(TMP_BASE, "legacy_bins", "laxpc", "backshiftv3.e"))
+_TOOLCHAIN_FV = os.path.join(REPO_ROOT, ".toolchain", "bin", "fitsverify")
+FITSVERIFY_BIN = (
+    os.environ.get("FITSVERIFY_BIN")
+    or shutil.which("fitsverify")
+    or (_TOOLCHAIN_FV if os.path.exists(_TOOLCHAIN_FV) else "fitsverify")
+)
+
+REF_SRC = os.path.join(DATA_ROOT, "ref_src", "laxpc")
+CALDB_DIR = os.path.join(DATA_ROOT, "caldb", "laxpc")
+CRAB_L1_DIR = os.path.join(DATA_ROOT, "sample", "laxpc_l1", "20160107_G02_010T01_9000000252_level1")
 CRAB_L1_ORB = f"{CRAB_L1_DIR}/laxpc/01509"
-CRAB_L2_REF = "/mnt/d/ISRO/data/sample/laxpc_l2/20160107_G02_010T01_9000000252_level2/laxpc/01509"
+CRAB_L2_REF = os.path.join(DATA_ROOT, "sample", "laxpc_l2", "20160107_G02_010T01_9000000252_level2", "laxpc", "01509")
 
-WORK_ROOT = "/mnt/d/ISRO/.tmp/legacy_bins/laxpc/head2head"
+WORK_ROOT = os.path.join(TMP_BASE, "legacy_bins", "laxpc", "head2head")
 
 UNITS = [
     {"id": 1, "prefix": "lxp1", "det": "lxp10", "def_ch": 512},

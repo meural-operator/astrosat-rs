@@ -279,8 +279,12 @@ fn inspect_single_file(path: &Path, full_scan: bool) -> Result<FileInspection> {
         detnam: get_str_any("DETNAM"),
         obs_id: get_str_any("OBS_ID"),
         object: get_str_any("OBJECT"),
-        ra_obj: get_f64_any("RA_OBJ").or_else(|| get_f64_any("RA_NOM")).or_else(|| get_f64_any("RA_PNT")),
-        dec_obj: get_f64_any("DEC_OBJ").or_else(|| get_f64_any("DEC_NOM")).or_else(|| get_f64_any("DEC_PNT")),
+        ra_obj: get_f64_any("RA_OBJ")
+            .or_else(|| get_f64_any("RA_NOM"))
+            .or_else(|| get_f64_any("RA_PNT")),
+        dec_obj: get_f64_any("DEC_OBJ")
+            .or_else(|| get_f64_any("DEC_NOM"))
+            .or_else(|| get_f64_any("DEC_PNT")),
         timesys: get_str_any("TIMESYS"),
         timeref: get_str_any("TIMEREF"),
         timeunit: get_str_any("TIMEUNIT"),
@@ -309,7 +313,12 @@ fn inspect_single_file(path: &Path, full_scan: bool) -> Result<FileInspection> {
 
 pub fn print_inspect_human(report: &InspectReport) {
     for f in &report.files {
-        println!("File: {} ({} bytes, {} HDUs)", f.path.display(), f.file_size_bytes, f.num_hdus);
+        println!(
+            "File: {} ({} bytes, {} HDUs)",
+            f.path.display(),
+            f.file_size_bytes,
+            f.num_hdus
+        );
         println!(
             "  Mission/Instrument : {} / {} (DETNAM: {})",
             f.telescop.as_deref().unwrap_or("-"),
@@ -320,21 +329,35 @@ pub fn print_inspect_human(report: &InspectReport) {
             "  Obs/Target         : OBS_ID={}  OBJECT={}  (RA={}, DEC={})",
             f.obs_id.as_deref().unwrap_or("-"),
             f.object.as_deref().unwrap_or("-"),
-            f.ra_obj.map(|v| format!("{v:.4}")).unwrap_or_else(|| "-".into()),
-            f.dec_obj.map(|v| format!("{v:.4}")).unwrap_or_else(|| "-".into()),
+            f.ra_obj
+                .map(|v| format!("{v:.4}"))
+                .unwrap_or_else(|| "-".into()),
+            f.dec_obj
+                .map(|v| format!("{v:.4}"))
+                .unwrap_or_else(|| "-".into()),
         );
         println!(
             "  Timing             : TIMESYS={}  TIMEREF={}  MJDREF={}+{}",
             f.timesys.as_deref().unwrap_or("-"),
             f.timeref.as_deref().unwrap_or("-"),
-            f.mjdrefi.map(|v| v.to_string()).unwrap_or_else(|| "-".into()),
-            f.mjdreff.map(|v| format!("{v:.6}")).unwrap_or_else(|| "-".into())
+            f.mjdrefi
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "-".into()),
+            f.mjdreff
+                .map(|v| format!("{v:.6}"))
+                .unwrap_or_else(|| "-".into())
         );
         println!(
             "  Span / Exposure    : TSTART={}  TSTOP={}  EXPOSURE={}",
-            f.tstart.map(|v| format!("{v:.3}")).unwrap_or_else(|| "-".into()),
-            f.tstop.map(|v| format!("{v:.3}")).unwrap_or_else(|| "-".into()),
-            f.exposure.map(|v| format!("{v:.3} s")).unwrap_or_else(|| "-".into()),
+            f.tstart
+                .map(|v| format!("{v:.3}"))
+                .unwrap_or_else(|| "-".into()),
+            f.tstop
+                .map(|v| format!("{v:.3}"))
+                .unwrap_or_else(|| "-".into()),
+            f.exposure
+                .map(|v| format!("{v:.3} s"))
+                .unwrap_or_else(|| "-".into()),
         );
         if let (Some(d0), Some(d1)) = (&f.date_obs, &f.date_end) {
             println!("  UTC/ISO Window     : {d0} .. {d1}");

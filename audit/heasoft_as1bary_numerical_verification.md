@@ -2,12 +2,12 @@
 
 **Oracle:** Untouched official NASA/IUCAA legacy **`as1bary`** C binary compiled directly from `data/ref_src/as1bary/as1bary/as1bary/{axBary.c,bary.c,clock.c,ctatv.c,dpleph.c,scorbit.c,xCC.c,sCC.c,nCC.c,haxBary.c}` against `libcfitsio.a` (`-O2 -std=gnu89`, zero source edits, zero physics shims) and run with the official 2017 `tai-utc.dat` leap-second table and official NASA HEASARC FITS ephemerides (`JPLEPH.405`, `JPLEPH.200`).
 
-**System Under Test:** `astrosat bary` (`/mnt/d/ISRO/target/release/astrosat`, post-`#85` fixes) tested with:
-1. Official NASA JPL binary DE405 (`d:\ISRO\data\ephem\lnxp1600p2200.405`, 55,900,416 bytes, `https://ssd.jpl.nasa.gov/ftp/eph/planets/Linux/de405/lnxp1600p2200.405`)
-2. Official NASA HEASARC FITS-wrapped `JPLEPH.405` (`d:\ISRO\data\ephem\JPLEPH.405`, 9,319,680 bytes) & `JPLEPH.200` (`d:\ISRO\data\ephem\JPLEPH.200`, 7,565,760 bytes) from `https://heasarc.gsfc.nasa.gov/FTP/xte/calib_data/clock/bary/bary.tar`
+**System Under Test:** `astrosat bary` (`./target/release/astrosat`) tested with:
+1. Official NASA JPL binary DE405 (`<DATA_DIR>/ephem/lnxp1600p2200.405`, 55,900,416 bytes, `https://ssd.jpl.nasa.gov/ftp/eph/planets/Linux/de405/lnxp1600p2200.405`)
+2. Official NASA HEASARC FITS-wrapped `JPLEPH.405` (`<DATA_DIR>/ephem/JPLEPH.405`, 9,319,680 bytes) & `JPLEPH.200` (`<DATA_DIR>/ephem/JPLEPH.200`, 7,565,760 bytes) from `https://heasarc.gsfc.nasa.gov/FTP/xte/calib_data/clock/bary/bary.tar`
 3. Built-in zero-dependency analytical Solar System ephemeris (`--ephem analytical`)
 
-**Verification Harness:** `d:\ISRO\verification\verify_as1bary_head2head.py` (raw JSON logs under `d:\ISRO\.tmp\bary_verify\head2head_postfix.json` and `b4_postfix.json`).
+**Verification Harness:** [verification/verify_as1bary_head2head.py](../verification/verify_as1bary_head2head.py) (raw JSON logs under `<work_dir>/bary_verify/head2head_postfix.json` and `b4_postfix.json`).
 
 ---
 
@@ -32,7 +32,7 @@
 | **B4a-2** | Near-Limb Solar Conjunction (`0.34°`, `-107.81 us` Shapiro) | JPL Binary DE405 | 61 | **0.00 ns** (`0.000000 us`) | **0.00 ns** | `0.00 ns` | **PASS** (bit-for-bit identical) |
 | **B4b-1** | `FK5 → ICRS` Frame Rotation (`--frame fk5` + DE405 vs `as1bary c200to405`) | JPL Binary DE405 | 61 | **0.00 ns** (`0.000000 us`) | **0.00 ns** | `0.00 ns` (shift `-59.6 ns`) | **PASS** (bit-for-bit identical) |
 | **B4b-2** | Native `FK5` on `JPLEPH.200` (`--frame fk5` + `JPLEPH.200` vs `-ref FK5`) | HEASARC FITS `JPLEPH.200` | 61 | **0.00 ns** (`0.000000 us`) | **0.00 ns** | `0.00 ns` | **PASS** (bit-for-bit identical) |
-| **B4c-1** | Small `TIMEZERO = +12.345678 s` | JPL Binary DE405 | 61 + 2 GTI | **0.00 ns** vs `TIMEZERO=0` truth (`12.346 s` vs buggy legacy) | **0.00 ns** vs truth | `0.00 ns` vs truth | **PASS** (proven bug in legacy `clock.c:340`, §3.4) |
+| **B4c-1** | Small `TIMEZERO = +12.345678 s` | JPL Binary DE405 | 61 + 2 GTI | **0.00 ns** vs `TIMEZERO=0` truth (`12.346 s` offset in `clock.c:340`) | **0.00 ns** vs truth | `0.00 ns` vs truth | **PASS** (proven bug in legacy `clock.c:340`, §3.4) |
 | **B4c-2** | Large `TIMEZERO = +200,000,000.0 s` | JPL Binary DE405 | 61 | **0.00 ns** (`0.000000 us`) | **0.00 ns** | `0.00 ns` | **PASS** (bit-for-bit identical) |
 | **B4d** | Ecliptic Pole (`RA=270°, Dec=+66.56°`) & Ecliptic Plane (`0°, 0°`) | JPL Binary DE405 | 61 + 61 | **0.00 ns** (`0.000000 us`) | **0.00 ns** | `0.00 ns` | **PASS** (bit-for-bit identical) |
 | **B4e** | Exact `jd == jd_end` Boundary (`JPLEPH.405` `2469808.5`, bin DE405 `2525008.5`) | Binary DE405 & FITS `JPLEPH.405` | 5 + 4 | **0.00 ns** (`JPLEPH.405`); bin DE405 `ok=True`, `over_rejected=True` | **0.00 ns** | `0.00 ns` | **PASS** (exact boundary clamp + out-of-range guard) |
@@ -41,19 +41,19 @@
 
 ## 1. Acquired Official NASA Ephemerides & Oracle Build
 
-### 1.1 Official NASA Ephemeris Files Stored on `D:\ISRO\data\ephem\`
+### 1.1 Official NASA Ephemeris Files (`<DATA_DIR>/ephem/`)
 1. **`lnxp1600p2200.405`** (55,900,416 bytes, `JD 2305424.5 .. 2525008.5`, 1599–2200) + **`header.405`** (5,963 bytes) — downloaded directly from official NASA JPL SSD (`https://ssd.jpl.nasa.gov/ftp/eph/planets/Linux/de405/lnxp1600p2200.405`).
 2. **`JPLEPH.405`** (9,319,680 bytes, FITS extensions `DE1` [156×2 constants: `DENUM=405`, `CLIGHT=299792.458`, `AU=149597870.691`, `EMRAT=81.30056`, `GMS=2.959122082855911e-4`], `DE2` [13×4 Chebyshev pointers], `DE3` [1,142×`1018D`, `TSTART=2433264.5`, `TSTOP=2469808.5`, `TIMEDEL=32.0`]) and **`JPLEPH.200`** (7,565,760 bytes) — extracted from official NASA HEASARC (`https://heasarc.gsfc.nasa.gov/FTP/xte/calib_data/clock/bary/bary.tar`).
 
 ### 1.2 Untouched Legacy `as1bary` Oracle Compilation
-Compiled in `/mnt/d/ISRO/.tmp/legacy_bins/as1bary/as1bary` (1.5 MB) with zero source modifications:
+Compiled in `<work_dir>/legacy_bins/as1bary/as1bary` (1.5 MB) with zero source modifications:
 ```bash
-gcc -O2 -std=gnu89 -w -I/mnt/d/ISRO/.toolchain/cfitsio/include -I/mnt/d/ISRO/.tmp/legacy_bins/as1bary \
+gcc -O2 -std=gnu89 -w -I<cfitsio_prefix>/include -I<work_dir>/legacy_bins/as1bary \
     axBary.c bary.c clock.c ctatv.c dpleph.c scorbit.c xCC.c sCC.c nCC.c haxBary.c \
-    /mnt/d/ISRO/.toolchain/cfitsio/lib/libcfitsio.a -lm -lz \
-    -o /mnt/d/ISRO/.tmp/legacy_bins/as1bary/as1bary
+    <cfitsio_prefix>/lib/libcfitsio.a -lm -lz \
+    -o <work_dir>/legacy_bins/as1bary/as1bary
 ```
-Executed with `TIMING_DIR=/mnt/d/ISRO/.tmp/legacy_bins/as1bary/timing_dir` holding `JPLEPH.405`, `JPLEPH.200`, and the official 2017 AstroSat `tai-utc.dat` (`data/ref_src/as1bary/as1bary/as1bary/tai-utc.dat`, containing the 2012-07-01, 2015-07-01, and 2017-01-01 leap seconds).
+Executed with `TIMING_DIR=<work_dir>/legacy_bins/as1bary/timing_dir` holding `JPLEPH.405`, `JPLEPH.200`, and the official 2017 AstroSat `tai-utc.dat` (`data/ref_src/as1bary/as1bary/as1bary/tai-utc.dat`, containing the 2012-07-01, 2015-07-01, and 2017-01-01 leap seconds).
 
 ---
 
@@ -68,7 +68,7 @@ Executed with `TIMING_DIR=/mnt/d/ISRO/.tmp/legacy_bins/as1bary/timing_dir` holdi
     - HEASARC FITS `JPLEPH.405` vs Binary DE405: **`max |Δt| = 0.000000 ns` (`RMS = 0.000000 ns`)** — bit-for-bit identical across all 185,459 events.
     - GTI residuals (`56` START/STOP values across `Q0_GTI..Q3_GTI`): `max |Δt| = 29.802 ns`, `RMS = 28.441 ns`.
     - Built-in Analytical vs legacy `as1bary`: `RMS = 8,281.68 us` (`8.28 ms`), `median = -8,281.68 us` (constant ephemeris offset across the 367 s observation; peak-to-peak drift over 367 s is only `0.12 us`).
-  - **Header & `fitsverify` verification (post-`#85` fix):**
+  - **Header & `fitsverify` verification:**
     - `Q0_GTI` `TSTART`: Rust `197325364.2730696` vs legacy `197325364.2730696` (**`0.000 us` difference**, 16 significant digits preserved!).
     - Primary `TSTOP`: Rust `197325731.2303772` (no longer inflated by auxiliary `VETOSPECTRUM` HDU).
     - NASA `fitsverify 4.22`: **0 warning(s) and 0 error(s)** across all 13 HDUs for both `b1a_czti_rust_de405.evt` and `b1a_czti_rust_jpleph405.evt`.
@@ -117,7 +117,7 @@ Executed with `TIMING_DIR=/mnt/d/ISRO/.tmp/legacy_bins/as1bary/timing_dir` holdi
   - Near-limb grazing ray (`RA=84.10°, Dec=23.00°`, `0.340°` from Sun, Shapiro delay **`-107.81 us`**): **`max |Δt| = 0.000000 us`, `RMS = 0.000000 us`**.
 - **B4b (Reference Frames — `FK5 → ICRS` `c200to405` & Native `DE200`):**
   - `astrosat bary --frame fk5 --ephem DE405` vs legacy `as1bary -ref ICRS` on `RADECSYS='FK5'` input (`convdir=1`, `c200to405`): **`max |Δt| = 0.000000 us`, `RMS = 0.000000 us`** (frame rotation shift `-59.6 ns` vs ICRS verified bit-exact).
-  - `astrosat bary --frame fk5 --ephem JPLEPH.200` vs legacy `as1bary -ref FK5` (`JPLEPH.200`): **`max |Δt| = 0.000000 us`, `RMS = 0.000000 us`** (post-`#85` fix skipping `fk5_to_icrs` for `DE200`!).
+  - `astrosat bary --frame fk5 --ephem JPLEPH.200` vs legacy `as1bary -ref FK5` (`JPLEPH.200`): **`max |Δt| = 0.000000 us`, `RMS = 0.000000 us`** (skipping `fk5_to_icrs` for `DE200`!).
   - Cross-ephemeris `DE405 - DE200` physical offset on `2016-06-15`: `-1,406.13 us` (`-1.41 ms`), as expected from the known DE200→DE405 planetary orbit refinement.
 - **B4c (`TIMEZERO != 0`):**
   - Small `TIMEZERO = +12.345678 s`: `astrosat bary` matches the `TIMEZERO = 0` ground truth to **`0.000000 us`** (`203687262.904151112 s`) and resets `TIMEZERO = 0.0`; legacy `as1bary` is wrong by **`12.345954 s`** due to a proven bug in legacy `clock.c:340` (§3.4).
@@ -160,8 +160,8 @@ At $t \approx 1.97 \times 10^8\text{ s}$, 1 ULP of IEEE-754 `f64` is $2^{-25}\te
 2. **Legacy `clock.c:340` Drops Small `TIMEZERO` (`B4c-1`):** `clock.c:56` specifies `clockCorr` must return the clock correction *including `TIMEZERO`*. Legacy `astrosatClockCorr` (`clock.c:340`) erroneously hardcodes `t = 0.0` (instead of `t = timezero`), so `axBary.c:389` computes `clockcorr0 = -timezero_hk` and `axBary.c:769` adds `timezero + (-timezero_hk) = 0`, silently discarding small `TIMEZERO = +12.345678 s` while resetting `TIMEZERO = 0.0`! `astrosat-rs` incorporates `TIMEZERO` accurately (`0.000000 us` error vs `TIMEZERO=0` truth).
 3. **Legacy `as1bary` `DATE-OBS`/`DATE-END` Double-Counts `+66.184 s` (`B1a`):** `bary.c:635` shifts `mjdRef` to TT (`+66.184 s`), then `axBary.c:587` adds `leapevt + 32.184` to `tstart` (making `tstart` TDB seconds since `55197.0 TDB`), and then `axBary.c:621` calls `met2mjd(tstart)` which adds `mjdRef.MJDfr` (`+66.184 s`) a **second time**, printing `DATE-OBS = '2016-04-02T20:37:10'` instead of the true TDB start `2016-04-02T20:36:04.275` written by `astrosat-rs`.
 
-### 3.4 `astrosat-rs` Improvements Discovered & Verified Fixed (`#82` → `#85`)
-During verification, 3 gaps/issues in `astrosat-core` / `astrosat-fits` were reported to `@fits-core` (`#82`), implemented (`#85`), and verified head-to-head:
+### 3.4 `astrosat-rs` Improvements Discovered & Verified Fixed
+During verification, 3 gaps/issues in `astrosat-core` / `astrosat-fits` were reported, implemented, and verified head-to-head:
 1. **Added native NASA HEASARC FITS `JPLEPH.405` / `JPLEPH.200` support (`bary.rs`)** + skipped `fk5_to_icrs` when `CoordFrame::Fk5` is paired with `JPL-DE200`: verified **`0.000000 us`** vs binary DE405 across all 185,459 CZTI events and **`0.000000 us`** vs legacy `as1bary -ref FK5` on `JPLEPH.200`.
 2. **Fixed FITS `f64` header formatting truncation (`card.rs`)**: upgraded from 13 sig figs (`~100 us` truncation in `TSTART`/`TSTOP`) to 16 sig figs, achieving **`0.000 us`** `Q0_GTI` `TSTART` parity with CFITSIO while passing `fitsverify 4.22` with 0 warnings / 0 errors.
 3. **Fixed Primary HDU `TSTART`/`TSTOP` preservation (`bary.rs`)** so auxiliary CZTI HDUs (`VETOSPECTRUM`) no longer inflate Primary `TSTOP` by `+927 s`, and updated built-in analytical ephemeris doc comments to honest `~4–9 ms (< 10 ms)` accuracy.

@@ -32,6 +32,64 @@ impl Default for GtiGenConfig {
     }
 }
 
+impl GtiGenConfig {
+    /// Configuration using the transients/GRB MKF threshold preset (`mkfThresholds_transients.txt`).
+    pub fn transients() -> Self {
+        Self {
+            min_exposure: 1.05,
+            thresholds: transient_mkf_thresholds(),
+        }
+    }
+}
+
+/// Built-in MKF threshold presets matching CZTI Pipeline v3.0.1 `config/mkfThresholds*.txt`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MkfThresholds;
+
+impl MkfThresholds {
+    /// Standard CZTI MKF thresholds (`config/mkfThresholds.txt`).
+    pub fn standard() -> Vec<MkfThresholdRule> {
+        default_mkf_thresholds()
+    }
+
+    /// Transients/GRB CZTI MKF thresholds (`config/mkfThresholds_transients.txt`):
+    /// only enforces `Q1_MODEID..Q4_MODEID in [0.0, 0.0]` (`ELV`, `ANG_OFFSET`, and
+    /// `Q*_VetoCounter` disabled).
+    pub fn transients() -> Vec<MkfThresholdRule> {
+        transient_mkf_thresholds()
+    }
+}
+
+/// Transients/GRB CZTI MKF thresholds (`config/mkfThresholds_transients.txt`).
+pub fn transient_mkf_thresholds() -> Vec<MkfThresholdRule> {
+    vec![
+        MkfThresholdRule {
+            column: "Q1_MODEID".into(),
+            enabled: true,
+            min: Some(0.0),
+            max: Some(0.0),
+        },
+        MkfThresholdRule {
+            column: "Q2_MODEID".into(),
+            enabled: true,
+            min: Some(0.0),
+            max: Some(0.0),
+        },
+        MkfThresholdRule {
+            column: "Q3_MODEID".into(),
+            enabled: true,
+            min: Some(0.0),
+            max: Some(0.0),
+        },
+        MkfThresholdRule {
+            column: "Q4_MODEID".into(),
+            enabled: true,
+            min: Some(0.0),
+            max: Some(0.0),
+        },
+    ]
+}
+
 /// Standard CZTI Pipeline v3.0.1 MKF thresholds (`config/mkfThresholds.txt`).
 pub fn default_mkf_thresholds() -> Vec<MkfThresholdRule> {
     vec![

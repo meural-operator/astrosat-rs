@@ -265,6 +265,90 @@ impl AnodeSelection {
     }
 }
 
+impl FromStr for AnodeSelection {
+    type Err = LaxpcError;
+
+    fn from_str(raw: &str) -> Result<Self> {
+        let t = raw.trim().to_ascii_lowercase();
+        if t.is_empty() {
+            return Err(LaxpcError::Config("anode selection cannot be empty".into()));
+        }
+        if t == "all" || t == "a1-a7" {
+            return Ok(Self::AllMain);
+        }
+        if t == "layer1" || t == "l1" {
+            return Ok(Self::Layer1);
+        }
+        if t == "layer2" || t == "l2" {
+            return Ok(Self::Layer2);
+        }
+        let mut list = Vec::new();
+        for part in t.split(',') {
+            let p = part.trim().trim_start_matches('a');
+            let id: u8 = p.parse().map_err(|_| {
+                LaxpcError::Config(format!("invalid anode ID '{part}' in anode selection"))
+            })?;
+            if !(1..=10).contains(&id) {
+                return Err(LaxpcError::Config(format!(
+                    "anode ID must be in 1..=10, got {id}"
+                )));
+            }
+            if !list.contains(&id) {
+                list.push(id);
+            }
+        }
+        if list.is_empty() {
+            return Err(LaxpcError::Config("anode selection cannot be empty".into()));
+        }
+        if list.len() == 1 {
+            Ok(Self::SingleAnode(list[0]))
+        } else {
+            Ok(Self::Custom(list))
+        }
+    }
+}
+
+/// Background 2D light-curve scaling method (`laxpcl1.f` parameter `nul`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BackgroundMethod {
+    /// Standard all-channel main-anode scaling (`nul = 0` / default).
+    #[default]
+    Standard2D,
+    /// Layer-1 (A1 + A2) low-energy `< 20 keV` scaling (`nul = -2`, `backfitL1.*`).
+    Layer1LowEnergy2D,
+}
+
+/// Machine-readable category for non-fatal LAXPC pipeline warnings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum LaxpcWarningKind {
+    /// Gain alignment crossed one or more HV adjustment epochs (`lxhv.dat`).
+    CrossedHvJumps,
+    /// Maximum pointing angular offset exceeded 0.15 deg (`ANG_OFFSET > 0.15`).
+    HighAngularOffset,
+    /// Recommended XSPEC gain offset for LAXPC20 (`backshiftv3.f:253,525`).
+    Lxp20GainOffset,
+    /// Observation UTC range overlaps a known bad-MKF interval (`backshiftv3.f:745-747`).
+    BadMkfInterval,
+    /// Channel map missing for unit/epoch, so background spectrum shifting was skipped.
+    MissingChannelMap,
+    /// Background spectrum shifting skipped (missing `gaina8.dat`, Lxp30 post-shutoff, or channel mismatch).
+    BackgroundShiftSkipped,
+    /// Requested `single_only` background `*SE.pha` was missing; fell back to non-SE `.pha`.
+    SingleEventFallback,
+    /// A missing unit was skipped during multi-unit discovery (`allow_missing_units`).
+    MissingUnitSkipped,
+    /// Format-A unit GTIs were disjoint; fell back to union GTI instead of empty intersection.
+    DisjointFormatAGti,
+}
+
+/// Structured non-fatal warning produced during LAXPC processing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaxpcWarning {
+    pub kind: LaxpcWarningKind,
+    pub unit: Option<LaxpcUnit>,
+    pub message: String,
+}
+
 /// Event filtering parameters for EA mode extraction.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EventFilter {

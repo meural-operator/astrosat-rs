@@ -403,8 +403,10 @@ pub fn pixclean_quad(
     // 5. Companion check for double events (`30 us` window)
     for row in 1..nrows.saturating_sub(1) {
         if evt_flag[row] == 2 {
-            let bad_next = evt_flag[row + 1] != 2 && (events.time[row + 1] - events.time[row]) < 3.0e-5;
-            let bad_prev = evt_flag[row - 1] != 2 && (events.time[row] - events.time[row - 1]) < 3.0e-5;
+            let bad_next =
+                evt_flag[row + 1] != 2 && (events.time[row + 1] - events.time[row]) < 3.0e-5;
+            let bad_prev =
+                evt_flag[row - 1] != 2 && (events.time[row] - events.time[row - 1]) < 3.0e-5;
             if bad_next || bad_prev {
                 evt_flag[row] = 0;
             }
@@ -423,7 +425,8 @@ pub fn pixclean_quad(
 
     // 6. Compute updated fractional pixel exposures
     for p in 0..PIXELS_PER_QUAD {
-        pixel_exposure[p] = ((pixel_exposure[p] - exposure_loss[p]) / exposure_time).clamp(0.0, 1.0);
+        pixel_exposure[p] =
+            ((pixel_exposure[p] - exposure_loss[p]) / exposure_time).clamp(0.0, 1.0);
     }
 
     let single_mask: Vec<bool> = evt_flag.iter().map(|&f| f == 1).collect();

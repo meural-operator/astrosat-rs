@@ -9,19 +9,53 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use tempfile::tempdir;
 
-fn test_data_root() -> PathBuf {
-    std::env::var("ASTROSAT_TEST_DATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("/mnt/d/ISRO/data"))
+fn test_data_dir() -> Option<PathBuf> {
+    let raw = std::env::var_os("ASTROSAT_TEST_DATA")?;
+    if raw.is_empty() {
+        return None;
+    }
+    let p = PathBuf::from(raw);
+    p.is_dir().then_some(p)
 }
 
-const FITSVERIFY_BIN: &str = "/mnt/d/ISRO/.toolchain/bin/fitsverify";
+fn fitsverify_bin() -> Option<PathBuf> {
+    let raw = std::env::var_os("FITSVERIFY_BIN")?;
+    if raw.is_empty() {
+        return None;
+    }
+    let p = PathBuf::from(raw);
+    p.is_file().then_some(p)
+}
+
+fn l1_root() -> Option<PathBuf> {
+    test_data_dir()
+        .map(|d| d.join("sample/laxpc_l1/20160107_G02_010T01_9000000252_level1"))
+        .filter(|p| p.is_dir())
+}
+
+fn l2_root() -> Option<PathBuf> {
+    test_data_dir()
+        .map(|d| d.join("sample/laxpc_l2/20160107_G02_010T01_9000000252_level2/laxpc/01509"))
+        .filter(|p| p.is_dir())
+}
+
+fn ref_src_dir() -> Option<PathBuf> {
+    test_data_dir()
+        .map(|d| d.join("ref_src/laxpc"))
+        .filter(|p| p.is_dir())
+}
+
+fn caldb_laxpc_dir() -> Option<PathBuf> {
+    test_data_dir()
+        .map(|d| d.join("caldb/laxpc"))
+        .filter(|p| p.is_dir())
+}
 
 fn run_fitsverify(path: &Path) {
-    if !Path::new(FITSVERIFY_BIN).is_file() {
+    let Some(fv) = fitsverify_bin() else {
         return;
-    }
-    let out = Command::new(FITSVERIFY_BIN)
+    };
+    let out = Command::new(&fv)
         .arg("-q")
         .arg(path)
         .output()
@@ -37,22 +71,18 @@ fn run_fitsverify(path: &Path) {
 
 #[test]
 fn crab_9000000252_parity_against_official_l2_reference() {
-    let data_root = test_data_root();
-    let l1_root = data_root.join("sample/laxpc_l1/20160107_G02_010T01_9000000252_level1");
-    let l2_root = data_root.join("sample/laxpc_l2/20160107_G02_010T01_9000000252_level2/laxpc/01509");
-    if !l1_root.exists() || !l2_root.exists() {
+    let (Some(l1), Some(l2)) = (l1_root(), l2_root()) else {
         eprintln!(
-            "Skipping Crab integration test: sample datasets not present under {}",
-            data_root.display()
+            "Skipping Crab integration test: ASTROSAT_TEST_DATA not set or sample datasets absent"
         );
         return;
-    }
+    };
 
     // Compare each unit against its official L2 `.pha` and `.lc` using the official L2 `.gti`
     // so exposure windows match apples-to-apples.
     for unit in LaxpcUnit::ALL {
         let prefix = unit.prefix();
-        let l2_ea_dir = l2_root.join(prefix).join("modeEA");
+        let l2_ea_dir = l2.join(prefix).join("modeEA");
         let l2_gti_path = l2_ea_dir.join(format!("AS1G02_010T01_9000000252{prefix}EA_level2.gti"));
         let l2_pha_path = l2_ea_dir.join(format!("AS1G02_010T01_9000000252{prefix}EA_level2.pha"));
 
@@ -70,12 +100,16 @@ fn crab_9000000252_parity_against_official_l2_reference() {
                     .and_then(|s| s.trim().parse::<f64>().ok())
             })
             .unwrap();
-        let official_counts = pha_hdu.as_bintable().unwrap().read_col_f64("COUNTS").unwrap();
+        let official_counts = pha_hdu
+            .as_bintable()
+            .unwrap()
+            .read_col_f64("COUNTS")
+            .unwrap();
         let official_total_counts: f64 = official_counts.iter().sum();
 
         let out_dir = tempdir().unwrap();
         let cfg = PipelineConfig {
-            input_dir: Some(l1_root.clone()),
+            input_dir: Some(l1.clone()),
             output_dir: out_dir.path().to_path_buf(),
             units: vec![unit],
             tbin: 1.0,
@@ -93,7 +127,8 @@ fn crab_9000000252_parity_against_official_l2_reference() {
         let res = &multi.unit_results[0];
 
         // 1. Exposure matches official L2 GTI exposure closely (within 1%)
-        let exp_rel_diff = (res.gti.gross_exposure_sec - official_exposure).abs() / official_exposure;
+        let exp_rel_diff =
+            (res.gti.gross_exposure_sec - official_exposure).abs() / official_exposure;
         assert!(
             exp_rel_diff < 0.01,
             "{unit}: exposure mismatch: ours={:.2}s vs official={:.2}s",
@@ -103,8 +138,8 @@ fn crab_9000000252_parity_against_official_l2_reference() {
 
         // 2. Total raw main-anode event count matches official L2 PHA total counts closely (< 2.5%)
         //    (Small ~1% difference comes from `laxpcl1.f` strict `1 <= pha <= 999` & double-event / frame-end filtering)
-        let cnt_rel_diff =
-            (res.spectrum.total_raw_counts as f64 - official_total_counts).abs() / official_total_counts;
+        let cnt_rel_diff = (res.spectrum.total_raw_counts as f64 - official_total_counts).abs()
+            / official_total_counts;
         println!(
             "[{unit}] official_exp={official_exposure:.1}s, our_gross_exp={:.1}s, our_net_exp={:.1}s | official_cnts={official_total_counts:.0}, our_raw_cnts={} (rel_diff={:.3}%), corr_rate={:.2} cps (fcd={:.4})",
             res.gti.gross_exposure_sec,
@@ -137,40 +172,40 @@ fn crab_9000000252_parity_against_official_l2_reference() {
         }
         let corr = num / (da2 * db2).sqrt();
         println!("[{unit}] 1024-ch Crab spectrum Pearson r = {corr:.6}");
-        assert!(corr > 0.995, "{unit}: spectrum correlation too low: {corr:.6}");
+        assert!(
+            corr > 0.995,
+            "{unit}: spectrum correlation too low: {corr:.6}"
+        );
     }
 }
 
 #[test]
 fn crab_9000000252_full_multi_unit_auto_gti_format_b_and_format_a() {
-    let data_root = test_data_root();
-    let l1_root = data_root.join("sample/laxpc_l1/20160107_G02_010T01_9000000252_level1");
-    let ref_src = data_root.join("ref_src/laxpc");
-    if !l1_root.exists() {
+    let Some(l1) = l1_root() else {
         eprintln!(
-            "Skipping Crab full multi-unit test: L1 dataset not present under {}",
-            data_root.display()
+            "Skipping Crab full multi-unit test: ASTROSAT_TEST_DATA not set or L1 dataset absent"
         );
         return;
-    }
+    };
+    let ref_dir = ref_src_dir();
 
     let out_dir = tempdir().unwrap();
     let cfg = PipelineConfig {
-        input_dir: Some(l1_root),
+        input_dir: Some(l1),
         output_dir: out_dir.path().to_path_buf(),
         units: LaxpcUnit::ALL.to_vec(),
         tbin: 1.0,
         deadtime_sec: 43.0e-6,
         spectrum_channels: None, // 512 for Lxp10/30, 256 for Lxp20
-        caldb_dir: ref_src.is_dir().then(|| ref_src.clone()),
-        background_model_path: ref_src
-            .join("backfit.lxp10mar16")
-            .is_file()
-            .then(|| ref_src.join("backfit.lxp10mar16")),
-        background_pha_path: ref_src
-            .join("backlxp10jan16.pha")
-            .is_file()
-            .then(|| ref_src.join("backlxp10jan16.pha")),
+        caldb_dir: ref_dir.clone(),
+        background_model_path: ref_dir
+            .as_ref()
+            .map(|d| d.join("backfit.lxp10mar16"))
+            .filter(|p| p.is_file()),
+        background_pha_path: ref_dir
+            .as_ref()
+            .map(|d| d.join("backlxp10jan16.pha"))
+            .filter(|p| p.is_file()),
         write_format_b_events: true,
         write_format_a_combined: true,
         write_orbit_file: true,
@@ -198,7 +233,11 @@ fn crab_9000000252_full_multi_unit_auto_gti_format_b_and_format_a() {
             ures.recommended_rmf
         );
 
-        assert!(ures.gti.net_exposure_sec > 2500.0, "{}: exposure too low", ures.unit);
+        assert!(
+            ures.gti.net_exposure_sec > 2500.0,
+            "{}: exposure too low",
+            ures.unit
+        );
         // Crab pulsar on-source (ELV > 3.5 deg) deadtime-corrected rate in each LAXPC unit is ~2950-3500 cps
         assert!(
             ures.spectrum.total_corrected_rate_cps > 2800.0
@@ -247,7 +286,7 @@ fn crab_9000000252_full_multi_unit_auto_gti_format_b_and_format_a() {
     assert_eq!(fa_hdr.get_i64("TLMAX2"), Some(1023));
     run_fitsverify(fa_path);
 
-    // Verify per-unit background spectrum & lightcurve substitution succeeded for all 3 units!
+    // Verify per-unit background spectrum, .lcbk, and *_corr.lcsr succeeded for all 3 units!
     for ures in &result.unit_results {
         assert!(
             ures.bkg_spectrum_fits_path.is_some(),
@@ -259,6 +298,25 @@ fn crab_9000000252_full_multi_unit_auto_gti_format_b_and_format_a() {
             "{}: expected background lightcurve .lcbk",
             ures.unit
         );
+        let corr_p = ures
+            .corr_lightcurve_fits_path
+            .as_ref()
+            .expect("expected background-subtracted *_corr.lcsr");
+        let f_corr = FitsFile::open(corr_p).unwrap();
+        assert!(validate_ogip(&f_corr).is_empty());
+        let corr_hdr = f_corr.hdu_by_name("RATE").unwrap().header();
+        assert_eq!(corr_hdr.get_bool("BACKAPP"), Some(true));
+        assert_eq!(corr_hdr.get_str("HDUCLAS2"), Some("NET"));
+        run_fitsverify(corr_p);
+
+        if ures.unit == LaxpcUnit::Lxp20 {
+            assert!(
+                ures.warnings
+                    .iter()
+                    .any(|w| w.kind == LaxpcWarningKind::Lxp20GainOffset),
+                "expected Lxp20GainOffset warning for LAXPC20"
+            );
+        }
     }
 
     // Verify native `astrosat_core::bary::barycenter_fits` works directly on BOTH Format B (.evn)
@@ -274,7 +332,10 @@ fn crab_9000000252_full_multi_unit_auto_gti_format_b_and_format_a() {
         &astrosat_core::bary::BaryFitsOptions::default(),
     )
     .unwrap();
-    assert_eq!(bary_b.events_corrected, result.unit_results[0].gti_filtered_events);
+    assert_eq!(
+        bary_b.events_corrected,
+        result.unit_results[0].gti_filtered_events
+    );
     run_fitsverify(&bary_b_out);
 
     let bary_a_out = out_dir.path().join("level2_bary.event.fits");
@@ -289,4 +350,80 @@ fn crab_9000000252_full_multi_unit_auto_gti_format_b_and_format_a() {
     .unwrap();
     assert_eq!(bary_a.events_corrected, result.format_a_total_events);
     run_fitsverify(&bary_a_out);
+}
+
+#[test]
+fn crab_9000000252_auto_catalog_se_nul_minus_2_and_events_extname() {
+    let (Some(l1), Some(ref_dir)) = (l1_root(), ref_src_dir()) else {
+        eprintln!("Skipping Crab auto-catalog/nul=-2 test: ASTROSAT_TEST_DATA or ref_src absent");
+        return;
+    };
+
+    let out_dir = tempdir().unwrap();
+    let cfg = PipelineConfig {
+        input_dir: Some(l1),
+        output_dir: out_dir.path().to_path_buf(),
+        units: LaxpcUnit::ALL.to_vec(),
+        tbin: 1.0,
+        filter: EventFilter {
+            single_only: true,
+            ..Default::default()
+        },
+        caldb_dir: Some(ref_dir),
+        background_model_path: None,
+        background_pha_path: None,
+        background_method: BackgroundMethod::Layer1LowEnergy2D,
+        write_format_b_events: false,
+        write_format_a_combined: true,
+        write_orbit_file: false,
+        format_a_extname: Some("EVENTS".to_string()),
+        ..Default::default()
+    };
+
+    let result = run_pipeline(&cfg).unwrap();
+    assert_eq!(result.unit_results.len(), 3);
+
+    for ures in &result.unit_results {
+        assert!(
+            ures.bkg_spectrum_fits_path.is_some(),
+            "{}: auto-catalog should resolve *SE.pha",
+            ures.unit
+        );
+        assert!(
+            ures.bkg_lightcurve_fits_path.is_some(),
+            "{}: auto-catalog should resolve backfitL1.*",
+            ures.unit
+        );
+        let corr_p = ures
+            .corr_lightcurve_fits_path
+            .as_ref()
+            .expect("expected *_corr.lcsr under nul=-2");
+        let f_corr = FitsFile::open(corr_p).unwrap();
+        assert!(validate_ogip(&f_corr).is_empty());
+        assert_eq!(
+            f_corr
+                .hdu_by_name("RATE")
+                .unwrap()
+                .header()
+                .get_bool("BACKAPP"),
+            Some(true)
+        );
+        run_fitsverify(corr_p);
+
+        if ures.unit == LaxpcUnit::Lxp10 {
+            assert_eq!(ures.recommended_rmf.as_deref(), Some("lx10SEv1.0.rmf"));
+            if let Some(caldb_laxpc) = caldb_laxpc_dir() {
+                assert!(
+                    caldb_laxpc.join("lx10SEv1.0.rmf").is_file(),
+                    "recommended RMF lx10SEv1.0.rmf must exist in caldb/laxpc"
+                );
+            }
+        }
+    }
+
+    let fa_path = result.format_a_event_fits_path.as_ref().unwrap();
+    let f_fa = FitsFile::open(fa_path).unwrap();
+    assert!(validate_ogip(&f_fa).is_empty());
+    assert!(f_fa.hdu_by_name("EVENTS").is_ok());
+    run_fitsverify(fa_path);
 }

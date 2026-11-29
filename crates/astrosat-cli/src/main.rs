@@ -43,7 +43,10 @@ fn main() -> ExitCode {
                     "error": format!("{err:#}"),
                     "hint": format_error_hint(&err),
                 });
-                eprintln!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+                eprintln!(
+                    "{}",
+                    serde_json::to_string_pretty(&payload).unwrap_or_default()
+                );
             } else {
                 eprintln!("error: {err:#}");
                 if let Some(hint) = format_error_hint(&err) {
@@ -174,7 +177,11 @@ fn run(cli: Cli, root_matches: &ArgMatches) -> anyhow::Result<ExitCode> {
             } else {
                 app_cfg.ui.port.unwrap_or(args.port)
             };
-            let data_dir = if let Some(dir) = args.data_dir.clone().or_else(|| app_cfg.ui.data_dir.clone()) {
+            let data_dir = if let Some(dir) = args
+                .data_dir
+                .clone()
+                .or_else(|| app_cfg.ui.data_dir.clone())
+            {
                 if !dir.is_dir() {
                     anyhow::bail!("--data-dir is not an existing directory: {}", dir.display());
                 }
@@ -183,13 +190,19 @@ fn run(cli: Cli, root_matches: &ArgMatches) -> anyhow::Result<ExitCode> {
                 std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
             };
             let open_browser = resolve_flag(leaf, "open", "no_open", app_cfg.ui.open_browser, true);
-            astrosat_ui::serve(astrosat_ui::UiConfig {
-                host,
-                port,
-                data_dir,
-                open_browser,
-                threads: cli.threads.or(app_cfg.threads),
-            })?;
+            astrosat_ui::serve_with_options(
+                astrosat_ui::UiConfig {
+                    host,
+                    port,
+                    data_dir,
+                    open_browser,
+                    threads: cli.threads.or(app_cfg.threads),
+                },
+                astrosat_ui::UiServerOptions {
+                    allowed_dirs: args.allow_dir.clone(),
+                    auth_token: args.auth_token.clone(),
+                },
+            )?;
         }
     }
 

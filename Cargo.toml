@@ -13,10 +13,12 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.88"
 license = "MIT OR Apache-2.0"
+authors = ["meural-operator"]
 repository = "https://github.com/meural-operator/astrosat-rs"
 homepage = "https://github.com/meural-operator/astrosat-rs#readme"
-description = "High-performance pure-Rust redesign of ISRO AstroSat CZTI & LAXPC L1-to-L2 pipelines and Solar System barycentric correction"
+readme = "README.md"
 keywords = ["astronomy", "astrosat", "fits", "czti", "laxpc"]
 categories = ["science", "command-line-utilities"]
 
@@ -29,6 +31,7 @@ astrosat-ui = { path = "crates/astrosat-ui" }
 
 rayon = "1.10"
 memmap2 = "0.9"
+flate2 = "1.0"
 thiserror = "2.0"
 anyhow = "1.0"
 serde = { version = "1.0", features = ["derive"] }

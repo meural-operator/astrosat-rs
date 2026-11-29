@@ -1,7 +1,9 @@
 """Inspect official AstroSat CZTI & LAXPC Level-2 reference products."""
 from __future__ import annotations
 
+import argparse
 import os
+import sys
 import numpy as np
 from fits_reader import read_fits
 
@@ -30,8 +32,19 @@ def inspect_file(path: str) -> None:
             print(f"  HDU {h.index} [{h.extname}:{h.extver}] IMAGE shape={shape} sum={s:.4g} | {' '.join(extra)}")
 
 
-def main() -> None:
-    czti_dir = "/mnt/d/ISRO/data/sample/czti/czti_sample_data/20160331_T01_112T01_9000000406_level2/modeM0"
+def main() -> int:
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    default_data = os.environ.get("ASTROSAT_TEST_DATA") or (
+        os.path.join(repo_root, "data") if os.path.isdir(os.path.join(repo_root, "data")) else None
+    )
+    parser = argparse.ArgumentParser(description="Inspect official AstroSat CZTI & LAXPC L2 reference products")
+    parser.add_argument("--data-dir", default=default_data, help="Root AstroSat data directory (default: $ASTROSAT_TEST_DATA)")
+    args = parser.parse_args()
+    if not args.data_dir or not os.path.isdir(args.data_dir):
+        print("ERROR: Set ASTROSAT_TEST_DATA or pass --data-dir pointing to the AstroSat data root.", file=sys.stderr)
+        return 2
+
+    czti_dir = os.path.join(args.data_dir, "sample", "czti", "czti_sample_data", "20160331_T01_112T01_9000000406_level2", "modeM0")
     for fn in [
         "AS1T01_112T01_9000000406czt_level2_quad_clean.evt",
         "AS1T01_112T01_9000000406cztM0_level2_bc.evt",
@@ -45,7 +58,7 @@ def main() -> None:
         if os.path.exists(p):
             inspect_file(p)
 
-    lxp_dir = "/mnt/d/ISRO/data/sample/laxpc_l2/20160107_G02_010T01_9000000252_level2/laxpc/01509"
+    lxp_dir = os.path.join(args.data_dir, "sample", "laxpc_l2", "20160107_G02_010T01_9000000252_level2", "laxpc", "01509")
     for unit in ("lxp1", "lxp2", "lxp3"):
         for fn in [
             f"AS1G02_010T01_9000000252{unit}EA_level2.fits",
@@ -56,7 +69,8 @@ def main() -> None:
             p = os.path.join(lxp_dir, unit, "modeEA", fn)
             if os.path.exists(p):
                 inspect_file(p)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

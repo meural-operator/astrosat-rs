@@ -1,0 +1,30 @@
+name: Feature Request
+description: Propose an AstroSat science capability, CLI flag, or Studio UI improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - CZTI pipeline
+        - LAXPC pipeline
+        - Barycentering / timing / ephemeris
+        - FITS / OGIP support
+        - AstroSat Studio UI
+        - Documentation / packaging
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Scientific use case or workflow gap
+      description: What AstroSat observation mode, analysis task, or legacy parameter does this enable?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed CLI / library / UI design
+      description: Suggested flags, API signatures, or references to ISRO/HEASARC documentation.

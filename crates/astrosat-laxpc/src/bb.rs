@@ -5,9 +5,7 @@
 //! 32.768 s (`0.128 * 256 s`) bins, and computing deadtime-corrected ULD rates and quartile fractions.
 
 use crate::frames::OrderedFrame;
-use crate::types::{
-    LaxpcUnit, BBC_BIN_SEC, DEADTIME_RATE_GUARD_CPS, L1_FRAME_SIZE, STBG_CLOCK_HZ,
-};
+use crate::types::{LaxpcUnit, BBC_BIN_SEC, DEADTIME_RATE_GUARD_CPS, L1_FRAME_SIZE, STBG_CLOCK_HZ};
 use serde::{Deserialize, Serialize};
 
 /// A single decoded BBC record (emitted for every odd subframe `j = 1, 3, ..., 31`, 16 per frame).
@@ -150,11 +148,7 @@ impl BbcSeries {
     /// Accumulate a flat slice of `BbcRecord`s into uniform `bin_sec` bins.
     pub fn from_records(records: &[BbcRecord], t0_ins: f64, bin_sec: f64) -> Self {
         const MAX_BBC_BINS: usize = 5_000_000;
-        if records.is_empty()
-            || !bin_sec.is_finite()
-            || bin_sec <= 0.0
-            || !t0_ins.is_finite()
-        {
+        if records.is_empty() || !bin_sec.is_finite() || bin_sec <= 0.0 || !t0_ins.is_finite() {
             return Self {
                 t0_ins,
                 bin_sec,

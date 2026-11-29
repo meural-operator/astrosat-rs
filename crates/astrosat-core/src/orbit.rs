@@ -49,20 +49,18 @@ impl OrbitTable {
     }
 
     /// Construct directly from SI meters and m/s arrays.
-    pub fn from_si(
-        time: Vec<f64>,
-        pos_m: Vec<[f64; 3]>,
-        vel_ms: Vec<[f64; 3]>,
-    ) -> Result<Self> {
+    pub fn from_si(time: Vec<f64>, pos_m: Vec<[f64; 3]>, vel_ms: Vec<[f64; 3]>) -> Result<Self> {
         if time.len() < 2 || time.len() != pos_m.len() || time.len() != vel_ms.len() {
-            return Err(CoreError::InvalidOrbit("invalid orbit array lengths".into()));
+            return Err(CoreError::InvalidOrbit(
+                "invalid orbit array lengths".into(),
+            ));
         }
         // Sort by time if needed and deduplicate identical timestamps.
         let mut rows: Vec<(f64, [f64; 3], [f64; 3])> = time
             .into_iter()
             .zip(pos_m)
             .zip(vel_ms)
-            .filter(|((t, _, ), _)| t.is_finite())
+            .filter(|((t, _), _)| t.is_finite())
             .map(|((t, p), v)| (t, p, v))
             .collect();
         rows.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -92,13 +90,11 @@ impl OrbitTable {
     /// Load an AstroSat `.orb` FITS file (`ORBIT` HDU, converting km -> m automatically).
     pub fn from_fits(path: impl AsRef<Path>) -> Result<Self> {
         let fits = FitsFile::open(path)?;
-        let hdu = fits
-            .hdu_by_name("ORBIT")
-            .or_else(|_| {
-                fits.iter_hdus()
-                    .find(|h| *h.kind() == HduKind::BinTable)
-                    .ok_or_else(|| astrosat_fits::FitsError::HduNotFound("ORBIT".into()))
-            })?;
+        let hdu = fits.hdu_by_name("ORBIT").or_else(|_| {
+            fits.iter_hdus()
+                .find(|h| *h.kind() == HduKind::BinTable)
+                .ok_or_else(|| astrosat_fits::FitsError::HduNotFound("ORBIT".into()))
+        })?;
         let bt = hdu.as_bintable()?;
 
         let time = bt.read_col_f64("TIME")?;

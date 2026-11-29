@@ -3,7 +3,7 @@
 use std::f64::consts::TAU;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use astrosat_core::time::mjd_utc_to_astrosat_utc;
@@ -19,9 +19,56 @@ use serde_json::{json, Value};
 use tempfile::tempdir;
 
 use crate::jobs::JobManager;
-use crate::pulse::{circular_xcorr_phase_lag, handle_pulse_multiband, BandSpec, MultibandInputSpec, MultibandRequest};
+use crate::pulse::{
+    circular_xcorr_phase_lag, handle_pulse_multiband, BandSpec, MultibandInputSpec,
+    MultibandRequest,
+};
 use crate::science::rebin_lightcurve;
-use crate::{UiConfig, UiServer};
+use crate::{UiConfig, UiServer, UiServerOptions};
+
+fn test_data_root() -> Option<PathBuf> {
+    let raw = std::env::var_os("ASTROSAT_TEST_DATA")?;
+    let p = PathBuf::from(raw);
+    if p.is_dir() {
+        Some(p)
+    } else {
+        None
+    }
+}
+
+fn http_raw(addr: SocketAddr, raw_req: &str) -> (u16, String, String) {
+    let mut stream = TcpStream::connect(addr).expect("connect to UiServer");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(15)))
+        .unwrap();
+    stream.write_all(raw_req.as_bytes()).unwrap();
+    stream.flush().unwrap();
+
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).unwrap();
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    let (head, rest) = text
+        .split_once("\r\n\r\n")
+        .expect("HTTP response should contain header/body separator");
+    let status: u16 = head
+        .lines()
+        .next()
+        .expect("status line")
+        .split_whitespace()
+        .nth(1)
+        .expect("status code")
+        .parse()
+        .expect("numeric status");
+    let body = if head
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked")
+    {
+        decode_chunked(rest)
+    } else {
+        rest.to_string()
+    };
+    (status, head.to_string(), body)
+}
 
 // ---------------------------------------------------------------------------
 // Minimal zero-dep HTTP/1.1 test client over raw TcpStream
@@ -424,7 +471,7 @@ fn multiband_folding_recovers_exact_counts_weights_and_phase_lag() {
         harmonics: Some(2),
     };
 
-    let res = handle_pulse_multiband(&req, dir.path()).unwrap();
+    let res = handle_pulse_multiband(&req, dir.path(), &[]).unwrap();
     assert_eq!(res.bands.len(), 2);
     let b0 = &res.bands[0];
     let b1 = &res.bands[1];
@@ -447,7 +494,7 @@ fn multiband_folding_recovers_exact_counts_weights_and_phase_lag() {
     // 2. Mask-weighted folding (Band 2 has weight = 0.5 -> total_weight = 0.5 * N, error = 0.5 * sqrt(N_b))
     let mut wreq = req;
     wreq.inputs[0].use_weights = Some(true);
-    let wres = handle_pulse_multiband(&wreq, dir.path()).unwrap();
+    let wres = handle_pulse_multiband(&wreq, dir.path(), &[]).unwrap();
     let wb1 = &wres.bands[1];
     assert!(wb1.weighted);
     assert!((wb1.total_weight - 0.5 * (wb1.num_events as f64)).abs() < 1e-9);
@@ -571,27 +618,45 @@ fn live_http_endpoints_and_adversarial_error_handling() {
     assert_eq!(r.status, 200);
     let browse: Value = serde_json::from_str(&r.body).unwrap();
     let entries = browse["entries"].as_array().unwrap();
-    assert!(entries.iter().any(|e| e["name"] == "crab_q0.lc" && e["product"] == "lightcurve"));
-    assert!(entries.iter().any(|e| e["name"] == "crab_q0.pha" && e["product"] == "spectrum"));
-    assert!(entries.iter().any(|e| e["name"] == "crab.img_Q0" && e["product"] == "image"));
+    assert!(entries
+        .iter()
+        .any(|e| e["name"] == "crab_q0.lc" && e["product"] == "lightcurve"));
+    assert!(entries
+        .iter()
+        .any(|e| e["name"] == "crab_q0.pha" && e["product"] == "spectrum"));
+    assert!(entries
+        .iter()
+        .any(|e| e["name"] == "crab.img_Q0" && e["product"] == "image"));
 
     // 3. Inspect & Validate
     let r = http_request(
         addr,
         "GET",
-        &format!("/api/inspect?path={}&full=true&hdu=1&limit=4", url_encode_path(&lc_path)),
+        &format!(
+            "/api/inspect?path={}&full=true&hdu=1&limit=4",
+            url_encode_path(&lc_path)
+        ),
         None,
     );
     assert_eq!(r.status, 200);
     let insp: Value = serde_json::from_str(&r.body).unwrap();
     assert_eq!(insp["instrume"], "CZTI");
     assert_eq!(insp["health"]["all_checksums_ok"], true);
-    assert_eq!(insp["selected_hdu"]["table"]["rows"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        insp["selected_hdu"]["table"]["rows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
 
     let r = http_request(
         addr,
         "GET",
-        &format!("/api/validate?path={}&strict=true", url_encode_path(&lc_path)),
+        &format!(
+            "/api/validate?path={}&strict=true",
+            url_encode_path(&lc_path)
+        ),
         None,
     );
     assert_eq!(r.status, 200);
@@ -618,7 +683,10 @@ fn live_http_endpoints_and_adversarial_error_handling() {
     let r = http_request(
         addr,
         "GET",
-        &format!("/api/spectrum?path={}&good_only=true", url_encode_path(&spec_path)),
+        &format!(
+            "/api/spectrum?path={}&good_only=true",
+            url_encode_path(&spec_path)
+        ),
         None,
     );
     assert_eq!(r.status, 200);
@@ -703,7 +771,10 @@ fn live_http_endpoints_and_adversarial_error_handling() {
     let r = http_request(addr, "POST", "/api/cli-preview", Some(&job_body));
     assert_eq!(r.status, 200);
     let prev: Value = serde_json::from_str(&r.body).unwrap();
-    assert!(prev["cli_command"].as_str().unwrap().contains("astrosat --threads 2 bary"));
+    assert!(prev["cli_command"]
+        .as_str()
+        .unwrap()
+        .contains("astrosat --threads 2 bary"));
     assert!(prev["toml_config"].as_str().unwrap().contains("[bary]"));
 
     // Verify CZTI CLI preview uses valid CztiRunArgs flags (--tbin, --resp / --no-resp)
@@ -745,10 +816,16 @@ fn live_http_endpoints_and_adversarial_error_handling() {
         }
         std::thread::sleep(Duration::from_millis(25));
     }
-    assert_eq!(final_job["status"], "succeeded", "job did not succeed: {final_job}");
+    assert_eq!(
+        final_job["status"], "succeeded",
+        "job did not succeed: {final_job}"
+    );
     assert!(bary_out.is_file());
     let bary_fits = FitsFile::open(&bary_out).unwrap();
-    assert_eq!(bary_fits.hdu(0).unwrap().header().get_str("TIMESYS"), Some("TDB"));
+    assert_eq!(
+        bary_fits.hdu(0).unwrap().header().get_str("TIMESYS"),
+        Some("TDB")
+    );
 
     let list_r = http_request(addr, "GET", "/api/jobs", None);
     assert_eq!(list_r.status, 200);
@@ -807,13 +884,6 @@ fn live_http_endpoints_and_adversarial_error_handling() {
     server.stop();
 }
 
-fn test_data_root() -> Option<std::path::PathBuf> {
-    std::env::var("ASTROSAT_TEST_DATA")
-        .ok()
-        .map(std::path::PathBuf::from)
-        .filter(|p| p.is_dir())
-}
-
 #[test]
 fn real_astrosat_datasets_ui_smoke() {
     let Some(data_root_buf) = test_data_root() else {
@@ -848,13 +918,16 @@ fn real_astrosat_datasets_ui_smoke() {
         None,
         data_root,
     );
-    assert!(cmap.is_some(), "should auto-discover lxp10.channel under ASTROSAT_TEST_DATA");
+    assert!(
+        cmap.is_some(),
+        "should auto-discover lxp10.channel under ASTROSAT_TEST_DATA"
+    );
 
     // Verify sample CZTI L2 image + spectrum + lightcurve if discovered
     if let Some(img_path) = health.presets.sample_images.first() {
         let mut p = std::collections::HashMap::new();
         p.insert("path".to_string(), img_path.clone());
-        let img = crate::science::handle_image(&p, data_root).expect("read sample image");
+        let img = crate::science::handle_image(&p, data_root, &[]).expect("read sample image");
         assert!(img.width > 0 && img.height > 0);
         assert_eq!(img.pixels.len(), img.width * img.height);
     }
@@ -862,21 +935,20 @@ fn real_astrosat_datasets_ui_smoke() {
         let mut p = std::collections::HashMap::new();
         p.insert("path".to_string(), lc_path.clone());
         p.insert("rebin".to_string(), "4".to_string());
-        let lc = crate::science::handle_lightcurve(&p, data_root).expect("read sample lc");
+        let lc = crate::science::handle_lightcurve(&p, data_root, &[]).expect("read sample lc");
         assert!(!lc.time.is_empty());
     }
     if let Some(spec_path) = health.presets.sample_spectra.first() {
         let mut p = std::collections::HashMap::new();
         p.insert("path".to_string(), spec_path.clone());
-        let sp = crate::science::handle_spectrum(&p, data_root).expect("read sample spectrum");
+        let sp = crate::science::handle_spectrum(&p, data_root, &[]).expect("read sample spectrum");
         assert!(sp.total_channels > 0);
         assert!(sp.energy_mapped);
     }
 
     // Verify czti-addspec and laxpc-backshift against real ASTROSAT_TEST_DATA files into tempdir()
-    let czti_mode_m0 = data_root.join(
-        "sample/czti_2018/20181014_C04_007T02_9000002432_level2/czti/modeM0",
-    );
+    let czti_mode_m0 =
+        data_root.join("sample/czti_2018/20181014_C04_007T02_9000002432_level2/czti/modeM0");
     let q0_pha = czti_mode_m0.join("AS1C04_007T02_9000002432cztM0_level2_quad_clean_Q0.pha");
     let q1_pha = czti_mode_m0.join("AS1C04_007T02_9000002432cztM0_level2_quad_clean_Q1.pha");
     let q0_rsp = czti_mode_m0.join("AS1C04_007T02_9000002432cztM0_level2_quad_clean_Q0.rsp");
@@ -884,19 +956,30 @@ fn real_astrosat_datasets_ui_smoke() {
     let laxpc_ref = data_root.join("ref_src/laxpc");
     let laxpc_bkg_pha = laxpc_ref.join("backlxp10jan16.pha");
 
-    if q0_pha.is_file() && q1_pha.is_file() && q0_rsp.is_file() && q1_rsp.is_file() && laxpc_bkg_pha.is_file() {
+    if q0_pha.is_file()
+        && q1_pha.is_file()
+        && q0_rsp.is_file()
+        && q1_rsp.is_file()
+        && laxpc_bkg_pha.is_file()
+    {
         let tmp = tempdir().unwrap();
         let out_pha = tmp.path().join("coadd_q01.pha");
         let out_rsp = tmp.path().join("coadd_q01.rsp");
         let out_lxp_pha = tmp.path().join("shifted_bkg.pha");
 
-        let srv = UiServer::spawn(UiConfig {
-            host: "127.0.0.1".into(),
-            port: 0,
-            data_dir: data_root.to_path_buf(),
-            open_browser: false,
-            threads: Some(2),
-        })
+        let srv = UiServer::spawn_with_options(
+            UiConfig {
+                host: "127.0.0.1".into(),
+                port: 0,
+                data_dir: data_root.to_path_buf(),
+                open_browser: false,
+                threads: Some(2),
+            },
+            UiServerOptions {
+                allowed_dirs: vec![tmp.path().to_path_buf()],
+                auth_token: None,
+            },
+        )
         .unwrap();
         let addr = srv.addr();
 
@@ -918,7 +1001,10 @@ fn real_astrosat_datasets_ui_smoke() {
             .unwrap()
             .to_string();
         let done = poll_job_until_done(addr, &jid);
-        assert_eq!(done["status"], "succeeded", "real czti-addspec failed: {done}");
+        assert_eq!(
+            done["status"], "succeeded",
+            "real czti-addspec failed: {done}"
+        );
         assert!(out_pha.is_file());
         assert!(out_rsp.is_file());
 
@@ -934,13 +1020,20 @@ fn real_astrosat_datasets_ui_smoke() {
         })
         .to_string();
         let r = http_request(addr, "POST", "/api/jobs/run", Some(&backshift_req));
-        assert_eq!(r.status, 202, "real laxpc-backshift spawn failed: {}", r.body);
+        assert_eq!(
+            r.status, 202,
+            "real laxpc-backshift spawn failed: {}",
+            r.body
+        );
         let jid = serde_json::from_str::<Value>(&r.body).unwrap()["id"]
             .as_str()
             .unwrap()
             .to_string();
         let done = poll_job_until_done(addr, &jid);
-        assert_eq!(done["status"], "succeeded", "real laxpc-backshift failed: {done}");
+        assert_eq!(
+            done["status"], "succeeded",
+            "real laxpc-backshift failed: {done}"
+        );
         assert!(out_lxp_pha.is_file());
         assert!(done["summary"]["lcbk_shift_fraction"].is_number());
         srv.stop();
@@ -1019,9 +1112,7 @@ fn write_test_czti_pha_and_rsp(pha: &Path, rsp: &Path, exposure: f64, counts_sca
         matrix,
         ebounds_channel: (0..PI_CHANNELS as i16).collect(),
         ebounds_emin: (0..PI_CHANNELS).map(|i| 5.0 + (i as f32) * 0.5).collect(),
-        ebounds_emax: (0..PI_CHANNELS)
-            .map(|i| 5.5 + (i as f32) * 0.5)
-            .collect(),
+        ebounds_emax: (0..PI_CHANNELS).map(|i| 5.5 + (i as f32) * 0.5).collect(),
     };
     write_response_file(rsp, &meta, &czti_rsp).unwrap();
 }
@@ -1058,7 +1149,11 @@ fn write_test_laxpc_backshift_caldb(dir: &Path) -> (std::path::PathBuf, std::pat
     let tstart_day150 = (150.0 + 2096.0) * 86_400.0;
     let p0 = Hdu::empty_primary();
     let h1 = BinTableBuilder::new("EVENTS")
-        .add_f64("TIME", Some("s"), vec![tstart_day150 + 1.0, tstart_day150 + 2.0])
+        .add_f64(
+            "TIME",
+            Some("s"),
+            vec![tstart_day150 + 1.0, tstart_day150 + 2.0],
+        )
         .header_f64("TSTART", tstart_day150, "start")
         .header_f64("TSTOP", tstart_day150 + 10.0, "stop")
         .build()
@@ -1122,14 +1217,34 @@ nbins = 64
     assert_eq!(parsed["config"]["laxpc"]["write_ascii_products"], true);
     assert_eq!(parsed["config"]["bary"]["orbit_file"], "/data/test.orb");
     assert!((parsed["config"]["timing"]["fddot"].as_f64().unwrap() - 1.25e-20).abs() < 1e-30);
-    assert_eq!(parsed["sections"], json!(["czti", "laxpc", "bary", "timing"]));
+    assert_eq!(
+        parsed["sections"],
+        json!(["czti", "laxpc", "bary", "timing"])
+    );
 
-    // Re-parse canonical_toml via raw application/toml
+    // Re-parse canonical_toml via application/json (raw application/toml & text/plain rejected with 415)
     let canon = parsed["canonical_toml"].as_str().unwrap();
-    let r2 = http_request_with_ct(addr, "POST", "/api/config/parse", "application/toml", Some(canon));
+    let r2 = http_request(
+        addr,
+        "POST",
+        "/api/config/parse",
+        Some(&json!({ "toml": canon }).to_string()),
+    );
     assert_eq!(r2.status, 200, "canonical reparse failed: {}", r2.body);
     let reparsed: Value = serde_json::from_str(&r2.body).unwrap();
     assert_eq!(reparsed["config"], parsed["config"]);
+
+    let r_raw_toml = http_request_with_ct(
+        addr,
+        "POST",
+        "/api/config/parse",
+        "application/toml",
+        Some(canon),
+    );
+    assert_eq!(r_raw_toml.status, 415);
+    let r_raw_txt =
+        http_request_with_ct(addr, "POST", "/api/config/parse", "text/plain", Some(canon));
+    assert_eq!(r_raw_txt.status, 415);
 
     // Content + json / auto format
     let r_json = http_request(
@@ -1191,7 +1306,11 @@ nbins = 64
         "/api/config/parse",
         Some(&json!({ "toml": cp["toml_config"] }).to_string()),
     );
-    assert_eq!(czti_round.status, 200, "CZTI TOML round-trip failed: {}", czti_round.body);
+    assert_eq!(
+        czti_round.status, 200,
+        "CZTI TOML round-trip failed: {}",
+        czti_round.body
+    );
     let czti_cfg = serde_json::from_str::<Value>(&czti_round.body).unwrap();
     assert_eq!(czti_cfg["config"]["czti"]["oversampling"], 64);
     assert_eq!(czti_cfg["config"]["czti"]["generate_eventfile"], true);
@@ -1244,7 +1363,11 @@ nbins = 64
         "/api/config/parse",
         Some(&json!({ "toml": lp["toml_config"] }).to_string()),
     );
-    assert_eq!(lxp_round.status, 200, "LAXPC TOML round-trip failed: {}", lxp_round.body);
+    assert_eq!(
+        lxp_round.status, 200,
+        "LAXPC TOML round-trip failed: {}",
+        lxp_round.body
+    );
     let lxp_cfg = serde_json::from_str::<Value>(&lxp_round.body).unwrap();
     assert_eq!(lxp_cfg["config"]["laxpc"]["anodes"], "1,2,3");
     assert_eq!(lxp_cfg["config"]["laxpc"]["user_gti_only"], true);
@@ -1265,7 +1388,10 @@ nbins = 64
     let r = http_request(addr, "POST", "/api/cli-preview", Some(&bary_mkf));
     assert_eq!(r.status, 200);
     let bp: Value = serde_json::from_str(&r.body).unwrap();
-    assert!(bp["cli_command"].as_str().unwrap().contains("--mkf /data/test.mkf"));
+    assert!(bp["cli_command"]
+        .as_str()
+        .unwrap()
+        .contains("--mkf /data/test.mkf"));
     assert!(!bp["cli_command"].as_str().unwrap().contains("--orbit"));
     let bary_round = http_request(
         addr,
@@ -1291,7 +1417,10 @@ nbins = 64
     );
 
     // 3. Adversarial /api/config/parse & /api/jobs/run validation
-    assert_eq!(http_request(addr, "GET", "/api/config/parse", None).status, 405);
+    assert_eq!(
+        http_request(addr, "GET", "/api/config/parse", None).status,
+        405
+    );
     for bad in [
         json!({ "toml": "[czti]\nbogus_field = 1" }).to_string(),
         json!({ "toml": "[bogus_section]\nx = 1" }).to_string(),
@@ -1303,7 +1432,11 @@ nbins = 64
         "{}".to_string(),
     ] {
         let res = http_request(addr, "POST", "/api/config/parse", Some(&bad));
-        assert_eq!(res.status, 400, "expected 400 for {bad}, got {}: {}", res.status, res.body);
+        assert_eq!(
+            res.status, 400,
+            "expected 400 for {bad}, got {}: {}",
+            res.status, res.body
+        );
     }
 
     // F6 validation errors on /api/jobs/run
@@ -1386,7 +1519,11 @@ nbins = 64
         }),
     ] {
         let res = http_request(addr, "POST", "/api/jobs/run", Some(&bad_job.to_string()));
-        assert_eq!(res.status, 400, "expected 400 for {bad_job}, got {}: {}", res.status, res.body);
+        assert_eq!(
+            res.status, 400,
+            "expected 400 for {bad_job}, got {}: {}",
+            res.status, res.body
+        );
     }
 
     // Confirm JobManager default works without unused warnings
@@ -1612,7 +1749,11 @@ fn m1_czti_addspec_laxpc_backshift_and_pulse_parity() {
         &format!("/api/spectrum?path={}", url_encode_path(&shifted_out)),
         None,
     );
-    assert_eq!(sp_bs.status, 200, "shifted spectrum read failed: {}", sp_bs.body);
+    assert_eq!(
+        sp_bs.status, 200,
+        "shifted spectrum read failed: {}",
+        sp_bs.body
+    );
 
     // Adversarial laxpc-backshift
     for bad in [
@@ -1667,7 +1808,11 @@ fn m1_czti_addspec_laxpc_backshift_and_pulse_parity() {
             .to_string(),
         ),
     );
-    assert_eq!(gti_search.status, 200, "gti pulse search failed: {}", gti_search.body);
+    assert_eq!(
+        gti_search.status, 200,
+        "gti pulse search failed: {}",
+        gti_search.body
+    );
     let gti_v: Value = serde_json::from_str(&gti_search.body).unwrap();
     let gti_events = gti_v["num_events"].as_u64().unwrap();
     assert!(
@@ -1682,7 +1827,10 @@ fn m1_czti_addspec_laxpc_backshift_and_pulse_parity() {
             addr,
             "POST",
             "/api/pulse/search",
-            Some(&json!({"path": evt_path.to_string_lossy(), "freq_hz": 29.658, "df_hz": 0.0}).to_string())
+            Some(
+                &json!({"path": evt_path.to_string_lossy(), "freq_hz": 29.658, "df_hz": 0.0})
+                    .to_string()
+            )
         )
         .status,
         400
@@ -1709,4 +1857,824 @@ fn m1_czti_addspec_laxpc_backshift_and_pulse_parity() {
     );
 
     srv.stop();
+}
+
+#[test]
+fn m4_lightcurve_timepixr_and_string_timedel() {
+    let dir = tempdir().unwrap();
+    let lc0 = dir.path().join("timepixr0.lc");
+    let tstart = 189_907_170.143219_f64;
+    let times = vec![tstart, tstart + 1.0, tstart + 2.0, tstart + 3.0];
+    let rates = vec![10.0, 20.0, 30.0, 40.0];
+    let errs = vec![1.0; 4];
+    let h1 = BinTableBuilder::new("RATE")
+        .add_f64("TIME", Some("s"), times.clone())
+        .add_f64("RATE", Some("counts/s"), rates.clone())
+        .add_f64("ERROR", Some("counts/s"), errs.clone())
+        .header_str("TIMESYS", "TT", "Terrestrial Time")
+        .header_str("TIMEDEL", "1       ", "String-typed bin size")
+        .header_i64("TIMEPIXR", 0, "Bin start reference")
+        .header_f64("TSTART", tstart, "start")
+        .header_f64("TSTOP", tstart + 4.0, "stop")
+        .build()
+        .unwrap();
+    let p0 = Hdu::empty_primary();
+    write_fits(&lc0, &mut [p0, h1], true).unwrap();
+
+    let mut params = std::collections::HashMap::new();
+    params.insert("path".to_string(), lc0.to_string_lossy().into_owned());
+    let resp = crate::science::handle_lightcurve(&params, dir.path(), &[]).unwrap();
+    assert_eq!(resp.timedel, Some(1.0));
+    assert_eq!(resp.timepixr, 0.0);
+    assert_eq!(resp.timesys.as_deref(), Some("TT"));
+    assert!((resp.time[0] - (tstart + 0.5)).abs() < 1e-9);
+    assert!((resp.time[3] - (tstart + 3.5)).abs() < 1e-9);
+
+    params.insert("rebin".to_string(), "2".to_string());
+    let rebinned = crate::science::handle_lightcurve(&params, dir.path(), &[]).unwrap();
+    assert!((rebinned.time[0] - (tstart + 1.0)).abs() < 1e-9);
+    assert!((rebinned.time[1] - (tstart + 3.0)).abs() < 1e-9);
+
+    // TIMEPIXR = 0.5 stays unchanged
+    let lc_mid = dir.path().join("timepixr_half.lc");
+    let meta = OgipMeta {
+        tstart: 100.0,
+        tstop: 104.0,
+        exposure: 4.0,
+        ..Default::default()
+    };
+    let h_mid = build_lightcurve_hdu(
+        "RATE",
+        &[100.5, 101.5, 102.5, 103.5],
+        &[10.0_f32, 20.0, 30.0, 40.0],
+        &[1.0_f32; 4],
+        Some(&[1.0; 4]),
+        1.0,
+        &meta,
+    )
+    .unwrap();
+    write_fits(&lc_mid, &mut [Hdu::empty_primary(), h_mid], true).unwrap();
+    let mut pm = std::collections::HashMap::new();
+    pm.insert("path".to_string(), lc_mid.to_string_lossy().into_owned());
+    let r_mid = crate::science::handle_lightcurve(&pm, dir.path(), &[]).unwrap();
+    assert_eq!(r_mid.timepixr, 0.5);
+    assert!((r_mid.time[0] - 100.5).abs() < 1e-9);
+}
+
+#[test]
+fn m4_real_issdc_laxpc_lc_timepixr_zero() {
+    let Some(data_root) = test_data_root() else {
+        return;
+    };
+    let lc_path = data_root.join(
+        "sample/laxpc_l2/20160107_G02_010T01_9000000252_level2/laxpc/01509/lxp2/modeEA/AS1G02_010T01_9000000252lxp2EA_level2.lc",
+    );
+    if !lc_path.is_file() {
+        return;
+    }
+    let mut params = std::collections::HashMap::new();
+    params.insert("path".to_string(), lc_path.to_string_lossy().into_owned());
+    params.insert("max_points".to_string(), "10000".to_string());
+    let resp = crate::science::handle_lightcurve(&params, &data_root, &[]).unwrap();
+    assert_eq!(resp.timedel, Some(1.0));
+    assert_eq!(resp.timepixr, 0.0);
+    assert_eq!(resp.effective_rebin, 1);
+    assert_eq!(resp.timesys.as_deref(), Some("TT"));
+    let tstart = resp.tstart.expect("TSTART present");
+    assert!(
+        (resp.time[0] - (tstart + 0.5)).abs() < 1e-5,
+        "expected unbinned time[0] = TSTART + 0.5 ({}), got {}",
+        tstart + 0.5,
+        resp.time[0]
+    );
+
+    // Default max_points=4000 auto-rebins 5355 points by factor 2 -> bin center is TSTART + 1.0
+    let mut default_params = std::collections::HashMap::new();
+    default_params.insert("path".to_string(), lc_path.to_string_lossy().into_owned());
+    let resp_rebinned =
+        crate::science::handle_lightcurve(&default_params, &data_root, &[]).unwrap();
+    assert_eq!(resp_rebinned.effective_rebin, 2);
+    assert!(
+        (resp_rebinned.time[0] - (tstart + 1.0)).abs() < 1e-5,
+        "expected rebin=2 time[0] = TSTART + 1.0 ({}), got {}",
+        tstart + 1.0,
+        resp_rebinned.time[0]
+    );
+}
+
+#[test]
+fn m4_path_containment_and_os_guards() {
+    use crate::http_util::{
+        is_forbidden_output_path, is_forbidden_system_path, resolve_existing_dir,
+        resolve_existing_file, resolve_output_path,
+    };
+
+    // Cross-platform OS path guards
+    for p in [
+        "/etc/passwd",
+        "/proc/self/environ",
+        "/sys/kernel",
+        "/dev/null",
+        "/boot/vmlinuz",
+        "/root/.bashrc",
+        "/var/run/docker.sock",
+        "/run/secrets/db",
+        "/System/Library/CoreServices",
+        "/Library/Preferences/foo",
+        "/private/etc/hosts",
+        "/private/var/db/dslocal",
+        r"C:\Windows\System32\drivers\etc\hosts",
+        r"\\?\C:\Windows\win.ini",
+        r"//?/D:/ProgramData/Secret",
+        r"C:\Program Files\App\bin",
+        r"C:\Program Files (x86)\Legacy\foo",
+        r"C:\System Volume Information\x",
+        r"C:\$Recycle.Bin\x",
+        r"C:\Recovery\x",
+        "/home/user/.ssh/id_rsa",
+        "/home/user/.aws/credentials",
+        "/home/user/.gnupg/secring.gpg",
+        "/home/user/.kube/config",
+        "/home/user/.config/gcloud/creds.json",
+    ] {
+        assert!(is_forbidden_system_path(Path::new(p)), "should forbid {p}");
+        assert!(
+            is_forbidden_output_path(Path::new(p)),
+            "should forbid output {p}"
+        );
+    }
+    for p in [
+        "/usr/local/bin/x",
+        "/bin/sh",
+        "/sbin/init",
+        "/lib/libc.so",
+        "/lib64/ld.so",
+    ] {
+        assert!(
+            is_forbidden_output_path(Path::new(p)),
+            "should forbid output {p}"
+        );
+    }
+    // macOS tempfile::tempdir() paths MUST be allowed
+    assert!(!is_forbidden_system_path(Path::new(
+        "/private/var/folders/xx/yy/T/tmp123"
+    )));
+    assert!(!is_forbidden_system_path(Path::new(
+        "/private/var/tmp/tmp123"
+    )));
+
+    let root = tempdir().unwrap();
+    let data_dir = root.path().join("data");
+    let extra_dir = root.path().join("extra");
+    let outside_dir = root.path().join("outside");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&extra_dir).unwrap();
+    std::fs::create_dir_all(&outside_dir).unwrap();
+
+    let in_file = data_dir.join("in.fits");
+    let extra_file = extra_dir.join("cal.fits");
+    let out_file = outside_dir.join("secret.fits");
+    std::fs::write(&in_file, b"ok").unwrap();
+    std::fs::write(&extra_file, b"cal").unwrap();
+    std::fs::write(&out_file, b"secret").unwrap();
+
+    // Allowed inside data_dir & allowed_dirs
+    assert!(resolve_existing_file("in.fits", &data_dir, &[]).is_ok());
+    assert!(resolve_existing_file(
+        &extra_file.to_string_lossy(),
+        &data_dir,
+        std::slice::from_ref(&extra_dir),
+    )
+    .is_ok());
+    assert!(resolve_existing_dir(
+        Some(&extra_dir.to_string_lossy()),
+        &data_dir,
+        std::slice::from_ref(&extra_dir)
+    )
+    .is_ok());
+
+    // Outside roots -> 403 (both existing and missing — no 404 existence leak)
+    let err_out_exists =
+        resolve_existing_file(&out_file.to_string_lossy(), &data_dir, &[]).unwrap_err();
+    assert_eq!(err_out_exists.status, 403);
+    let err_out_missing = resolve_existing_file(
+        &outside_dir.join("nope.fits").to_string_lossy(),
+        &data_dir,
+        &[],
+    )
+    .unwrap_err();
+    assert_eq!(err_out_missing.status, 403);
+    let err_out_dir_missing = resolve_existing_dir(
+        Some(&outside_dir.join("nope_dir").to_string_lossy()),
+        &data_dir,
+        &[],
+    )
+    .unwrap_err();
+    assert_eq!(err_out_dir_missing.status, 403);
+    let err_out_write = resolve_output_path(
+        &outside_dir.join("new.fits").to_string_lossy(),
+        &data_dir,
+        &[],
+    )
+    .unwrap_err();
+    assert_eq!(err_out_write.status, 403);
+
+    // Cross-OS forbidden paths must return 403 via resolve_* on Linux/macOS/Windows alike
+    for os_p in [
+        "/etc/passwd",
+        r"C:\Windows\System32\drivers\etc\hosts",
+        "/System/Library/CoreServices/SystemVersion.plist",
+        "~/.ssh/id_rsa",
+    ] {
+        assert_eq!(
+            resolve_existing_file(os_p, &data_dir, &[])
+                .unwrap_err()
+                .status,
+            403,
+            "resolve_existing_file should return 403 for {os_p}"
+        );
+        assert_eq!(
+            resolve_existing_dir(Some(os_p), &data_dir, &[])
+                .unwrap_err()
+                .status,
+            403,
+            "resolve_existing_dir should return 403 for {os_p}"
+        );
+        assert_eq!(
+            resolve_output_path(os_p, &data_dir, &[])
+                .unwrap_err()
+                .status,
+            403,
+            "resolve_output_path should return 403 for {os_p}"
+        );
+    }
+
+    // Missing file inside data_dir -> 404
+    let err_in_missing = resolve_existing_file("missing.fits", &data_dir, &[]).unwrap_err();
+    assert_eq!(err_in_missing.status, 404);
+
+    // Output path with non-existent subdir inside data_dir succeeds
+    let new_out = resolve_output_path("sub/out.fits", &data_dir, &[]).unwrap();
+    assert!(new_out.ends_with(Path::new("sub").join("out.fits")));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let escape_file_link = data_dir.join("escape.fits");
+        symlink(&out_file, &escape_file_link).unwrap();
+        assert_eq!(
+            resolve_existing_file("escape.fits", &data_dir, &[])
+                .unwrap_err()
+                .status,
+            403
+        );
+
+        let broken_link = data_dir.join("broken.fits");
+        symlink(outside_dir.join("does_not_exist"), &broken_link).unwrap();
+        assert_eq!(
+            resolve_existing_file("broken.fits", &data_dir, &[])
+                .unwrap_err()
+                .status,
+            403
+        );
+        assert_eq!(
+            resolve_output_path("broken.fits", &data_dir, &[])
+                .unwrap_err()
+                .status,
+            403
+        );
+
+        let escape_dir_link = data_dir.join("escape_dir");
+        symlink(&outside_dir, &escape_dir_link).unwrap();
+        assert_eq!(
+            resolve_output_path("escape_dir/new_file.fits", &data_dir, &[])
+                .unwrap_err()
+                .status,
+            403
+        );
+    }
+
+    // HTTP-level caldb containment & browse parent clamping
+    let srv = UiServer::spawn(UiConfig {
+        host: "127.0.0.1".into(),
+        port: 0,
+        data_dir: data_dir.clone(),
+        open_browser: false,
+        threads: Some(2),
+    })
+    .unwrap();
+    let addr = srv.addr();
+
+    let pha_path = data_dir.join("spec.pha");
+    let rsp_outside = outside_dir.join("evil.rsp");
+    write_test_czti_pha_and_rsp(&pha_path, &rsp_outside, 10.0, 1.0);
+    // Point RESPFILE header to outside file explicitly -> find_response_file must ignore it (not fail/leak)
+    let sp_r = http_request(
+        addr,
+        "GET",
+        &format!(
+            "/api/spectrum?path=spec.pha&caldb={}",
+            outside_dir.to_string_lossy()
+        ),
+        None,
+    );
+    assert_eq!(sp_r.status, 403);
+
+    let browse_r = http_request(addr, "GET", "/api/browse", None);
+    assert_eq!(browse_r.status, 200);
+    let browse_v: Value = serde_json::from_str(&browse_r.body).unwrap();
+    assert!(
+        browse_v["parent"].is_null(),
+        "parent at data_dir root must be null"
+    );
+    srv.stop();
+}
+
+#[test]
+fn m4_auth_non_loopback_csrf_and_content_type() {
+    assert!(crate::is_loopback_host("127.0.0.1"));
+    assert!(crate::is_loopback_host("localhost"));
+    assert!(crate::is_loopback_host("::1"));
+    assert!(crate::is_loopback_host("[::1]"));
+    assert!(!crate::is_loopback_host("0.0.0.0"));
+    assert!(!crate::is_loopback_host("::"));
+    assert!(!crate::is_loopback_host("192.168.1.50"));
+
+    let dir = tempdir().unwrap();
+
+    // Empty explicit auth_token must fail
+    let bad_srv = UiServer::spawn_with_options(
+        UiConfig {
+            host: "127.0.0.1".into(),
+            port: 0,
+            data_dir: dir.path().to_path_buf(),
+            open_browser: false,
+            threads: Some(1),
+        },
+        UiServerOptions {
+            allowed_dirs: Vec::new(),
+            auth_token: Some("   ".into()),
+        },
+    );
+    assert!(bad_srv.is_err());
+
+    // Explicit auth_token on loopback
+    let tok = "secret-m4-token-value";
+    let srv_tok = UiServer::spawn_with_options(
+        UiConfig {
+            host: "127.0.0.1".into(),
+            port: 0,
+            data_dir: dir.path().to_path_buf(),
+            open_browser: false,
+            threads: Some(2),
+        },
+        UiServerOptions {
+            allowed_dirs: Vec::new(),
+            auth_token: Some(tok.into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(srv_tok.auth_token(), Some(tok));
+    let addr = srv_tok.addr();
+
+    // Static assets accessible without token
+    let (st_root, _, _) = http_raw(
+        addr,
+        "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    );
+    assert_eq!(st_root, 200);
+    let (st_js, _, _) = http_raw(
+        addr,
+        "GET /studio/studio.js HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    );
+    assert_eq!(st_js, 200);
+
+    // /api/* requires Bearer token
+    let (st_noauth, head_noauth, _) = http_raw(
+        addr,
+        "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    );
+    assert_eq!(st_noauth, 401);
+    assert!(head_noauth
+        .to_ascii_lowercase()
+        .contains("www-authenticate: bearer"));
+
+    let (st_badauth, _, _) = http_raw(
+        addr,
+        "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer wrong\r\nConnection: close\r\n\r\n",
+    );
+    assert_eq!(st_badauth, 401);
+
+    let (st_okauth, _, _) = http_raw(
+        addr,
+        &format!(
+            "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {tok}\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    assert_eq!(st_okauth, 200);
+
+    // OPTIONS has no Access-Control-Allow-Origin: *
+    let (st_opt, head_opt, _) = http_raw(
+        addr,
+        "OPTIONS /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    );
+    assert_eq!(st_opt, 204);
+    assert!(!head_opt
+        .to_ascii_lowercase()
+        .contains("access-control-allow-origin"));
+    srv_tok.stop();
+
+    // Non-loopback bind (0.0.0.0:0) auto-generates 64-hex token
+    let srv_nl = UiServer::spawn(UiConfig {
+        host: "0.0.0.0".into(),
+        port: 0,
+        data_dir: dir.path().to_path_buf(),
+        open_browser: false,
+        threads: Some(2),
+    })
+    .unwrap();
+    let auto_tok = srv_nl
+        .auth_token()
+        .expect("non-loopback bind must auto-generate bearer token")
+        .to_string();
+    assert_eq!(auto_tok.len(), 64);
+    assert!(auto_tok.chars().all(|c| c.is_ascii_hexdigit()));
+    let nl_connect = SocketAddr::from(([127, 0, 0, 1], srv_nl.addr().port()));
+    let (nl_unauth, _, _) = http_raw(
+        nl_connect,
+        "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    );
+    assert_eq!(nl_unauth, 401);
+    let (nl_auth, _, _) = http_raw(
+        nl_connect,
+        &format!(
+            "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {auto_tok}\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    assert_eq!(nl_auth, 200);
+    srv_nl.stop();
+
+    // CSRF Host/Origin/Referer & Content-Type checks on mutating POST routes
+    let srv = UiServer::spawn(UiConfig {
+        host: "127.0.0.1".into(),
+        port: 0,
+        data_dir: dir.path().to_path_buf(),
+        open_browser: false,
+        threads: Some(2),
+    })
+    .unwrap();
+    let saddr = srv.addr();
+    let port = saddr.port();
+    let valid_body = r#"{"toml":"threads = 2\n"}"#;
+
+    // Foreign Host -> 403
+    let (st, _, _) = http_raw(
+        saddr,
+        &format!(
+            "POST /api/config/parse HTTP/1.1\r\nHost: evil.example\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{valid_body}",
+            valid_body.len()
+        ),
+    );
+    assert_eq!(st, 403);
+
+    // Mismatched port in Host -> 403
+    let (st, _, _) = http_raw(
+        saddr,
+        &format!(
+            "POST /api/config/parse HTTP/1.1\r\nHost: 127.0.0.1:1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{valid_body}",
+            valid_body.len()
+        ),
+    );
+    assert_eq!(st, 403);
+
+    // Cross-origin Origin, null Origin, mismatched Origin port, cross-origin Referer -> 403
+    for hdr_line in [
+        format!("Origin: http://evil.example:{port}"),
+        "Origin: null".to_string(),
+        "Origin: http://127.0.0.1:9".to_string(),
+        format!("Referer: https://evil.example:{port}/page"),
+    ] {
+        let (st, _, _) = http_raw(
+            saddr,
+            &format!(
+                "POST /api/config/parse HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{hdr_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{valid_body}",
+                valid_body.len()
+            ),
+        );
+        assert_eq!(st, 403, "expected 403 for {hdr_line}");
+    }
+
+    // Same-origin + application/json; charset=utf-8 -> 200
+    let (st, _, _) = http_raw(
+        saddr,
+        &format!(
+            "POST /api/config/parse HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nContent-Type: Application/JSON; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{valid_body}",
+            valid_body.len()
+        ),
+    );
+    assert_eq!(st, 200);
+
+    // Missing or non-JSON Content-Type -> 415 across mutating POST routes
+    for route in [
+        "/api/config/parse",
+        "/api/cli-preview",
+        "/api/pulse/search",
+        "/api/pulse/multiband",
+        "/api/jobs/run",
+    ] {
+        let r_txt = http_request_with_ct(saddr, "POST", route, "text/plain", Some("{}"));
+        assert_eq!(r_txt.status, 415, "{route} text/plain must return 415");
+        let (st_noct, _, _) = http_raw(
+            saddr,
+            &format!(
+                "POST {route} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            ),
+        );
+        assert_eq!(st_noct, 415, "{route} missing Content-Type must return 415");
+    }
+
+    srv.stop();
+}
+
+#[test]
+fn m4_job_manager_concurrency_and_retention_caps() {
+    use crate::jobs::{BaryJobParams, PipelineJobRequest};
+
+    let dir = tempdir().unwrap();
+    let in_evt = dir.path().join("in.evt");
+    let orb = dir.path().join("sat.orb");
+    write_planted_multiband_events(&in_evt, 29.658, 190_000_000.0, 0.0);
+    let orb_meta = OgipMeta {
+        instrume: "LAXPC".into(),
+        tstart: 190_000_000.0,
+        tstop: 190_000_100.0,
+        exposure: 100.0,
+        ..Default::default()
+    };
+    let orb_hdu = build_orbit_hdu(
+        &[190_000_000.0, 190_000_100.0],
+        &[[7_000_000.0, 0.0, 0.0], [7_000_000.0, 0.0, 0.0]],
+        &[[0.0, 7500.0, 0.0], [0.0, 7500.0, 0.0]],
+        &orb_meta,
+    )
+    .unwrap();
+    write_fits(&orb, &mut [Hdu::empty_primary(), orb_hdu], true).unwrap();
+
+    let mgr = std::sync::Arc::new(JobManager::with_limits(1, 3));
+    let mut ids = Vec::new();
+    let mut hit_429 = false;
+    for i in 0..6 {
+        let req = PipelineJobRequest {
+            pipeline: "bary".into(),
+            threads: Some(1),
+            czti: None,
+            laxpc: None,
+            bary: Some(BaryJobParams {
+                input: Some(in_evt.to_string_lossy().into_owned()),
+                output: Some(
+                    dir.path()
+                        .join(format!("out_{i}.evt"))
+                        .to_string_lossy()
+                        .into_owned(),
+                ),
+                orbit: Some(orb.to_string_lossy().into_owned()),
+                mkf: None,
+                ra_deg: Some(83.6331),
+                dec_deg: Some(22.0145),
+                frame: Some("icrs".into()),
+                ephemeris: Some("analytical".into()),
+                write_checksums: Some(true),
+            }),
+            czti_addspec: None,
+            laxpc_backshift: None,
+        };
+        match mgr.spawn_job(req, dir.path().to_path_buf(), &[]) {
+            Ok(rec) => {
+                ids.push(rec.id.clone());
+                // Wait for completion before launching the next to test eviction deterministically
+                for _ in 0..200 {
+                    if let Some(cur) = mgr.get(&rec.id) {
+                        if cur.status != "running" {
+                            break;
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            Err(e) if e.status == 429 => hit_429 = true,
+            Err(e) => panic!("unexpected error: {e}"),
+        }
+    }
+    let _ = hit_429;
+    let listed = mgr.list();
+    assert!(
+        listed.jobs.len() <= 3,
+        "expected retained jobs <= 3, got {}",
+        listed.jobs.len()
+    );
+
+    // Concurrency limit 429 check: spawn against a slow job by using large input or concurrent burst
+    let mgr_c = std::sync::Arc::new(JobManager::with_limits(1, 4));
+    let big_evt = dir.path().join("big.evt");
+    let big_times: Vec<f64> = (0..120_000)
+        .map(|k| 190_000_000.0 + (k as f64) * 0.001)
+        .collect();
+    let big_h1 = BinTableBuilder::new("EVENTS")
+        .add_f64("TIME", Some("s"), big_times)
+        .header_f64("TSTART", 190_000_000.0, "start")
+        .header_f64("TSTOP", 190_000_120.0, "stop")
+        .build()
+        .unwrap();
+    write_fits(&big_evt, &mut [Hdu::empty_primary(), big_h1], true).unwrap();
+
+    let slow_req = |name: &str| PipelineJobRequest {
+        pipeline: "bary".into(),
+        threads: Some(1),
+        czti: None,
+        laxpc: None,
+        bary: Some(BaryJobParams {
+            input: Some(big_evt.to_string_lossy().into_owned()),
+            output: Some(dir.path().join(name).to_string_lossy().into_owned()),
+            orbit: Some(orb.to_string_lossy().into_owned()),
+            mkf: None,
+            ra_deg: Some(83.6331),
+            dec_deg: Some(22.0145),
+            frame: Some("icrs".into()),
+            ephemeris: Some("analytical".into()),
+            write_checksums: Some(true),
+        }),
+        czti_addspec: None,
+        laxpc_backshift: None,
+    };
+    let first = mgr_c
+        .spawn_job(slow_req("slow1.evt"), dir.path().to_path_buf(), &[])
+        .unwrap();
+    let second = mgr_c.spawn_job(slow_req("slow2.evt"), dir.path().to_path_buf(), &[]);
+    match second {
+        Err(e) => assert_eq!(e.status, 429),
+        Ok(_) => {
+            // If slow1 finished extremely fast on a fast CPU, spawn a burst of 6 simultaneous jobs on limit 1
+            let mgr_burst = std::sync::Arc::new(JobManager::with_limits(1, 8));
+            let mut saw_429 = false;
+            for j in 0..8 {
+                if let Err(e) = mgr_burst.spawn_job(
+                    slow_req(&format!("burst_{j}.evt")),
+                    dir.path().to_path_buf(),
+                    &[],
+                ) {
+                    assert_eq!(e.status, 429);
+                    saw_429 = true;
+                    break;
+                }
+            }
+            assert!(saw_429, "expected 429 when exceeding max_concurrent=1");
+        }
+    }
+    for _ in 0..400 {
+        if mgr_c.get(&first.id).is_none_or(|r| r.status != "running") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn m4_generic_heuristic_obsid_discovery() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+
+    let czti_l1_m0 = root.join("obs_custom_czti/modeM0");
+    let laxpc_l2_ea = root.join("obs_custom_laxpc_level2/laxpc/01234/lxp2/modeEA");
+    let czti_caldb_bcf = root.join("my_czti_caldb/data/as1/czti/bcf");
+    let laxpc_caldb = root.join("my_lxp_caldb");
+    let ephem_dir = root.join("my_ephem");
+    std::fs::create_dir_all(&czti_l1_m0).unwrap();
+    std::fs::create_dir_all(&laxpc_l2_ea).unwrap();
+    std::fs::create_dir_all(&czti_caldb_bcf).unwrap();
+    std::fs::create_dir_all(&laxpc_caldb).unwrap();
+    std::fs::create_dir_all(&ephem_dir).unwrap();
+
+    std::fs::write(
+        czti_l1_m0.join("AS1G05_999T01_9000009999cztM0_level1.fits"),
+        b"fits",
+    )
+    .unwrap();
+    std::fs::write(
+        laxpc_l2_ea.join("AS1G05_999T01_9000009999lxp2EA_level2.lc"),
+        b"lc",
+    )
+    .unwrap();
+    std::fs::write(
+        laxpc_l2_ea.join("AS1G05_999T01_9000009999lxp2EA_level2.pha"),
+        b"pha",
+    )
+    .unwrap();
+    std::fs::write(root.join("my_czti_caldb/data/as1/czti/caldb.indx"), b"idx").unwrap();
+    std::fs::write(laxpc_caldb.join("gaina8.dat"), b"gain").unwrap();
+    std::fs::write(ephem_dir.join("JPLEPH.405"), b"eph").unwrap();
+
+    let presets = crate::browse::detect_presets_with_allowed(root, root, &[]);
+    assert!(presets
+        .czti_l1_dir
+        .as_deref()
+        .is_some_and(|s| s.ends_with("obs_custom_czti")));
+    assert!(presets
+        .laxpc_l2_dir
+        .as_deref()
+        .is_some_and(|s| s.ends_with("obs_custom_laxpc_level2")));
+    assert!(presets
+        .czti_caldb
+        .as_deref()
+        .is_some_and(|s| s.ends_with("my_czti_caldb")));
+    assert!(presets
+        .laxpc_caldb
+        .as_deref()
+        .is_some_and(|s| s.ends_with("my_lxp_caldb")));
+    assert!(presets
+        .jpleph_405
+        .as_deref()
+        .is_some_and(|s| s.ends_with("JPLEPH.405")));
+    assert_eq!(presets.sample_lightcurves.len(), 1);
+    assert_eq!(presets.sample_spectra.len(), 1);
+}
+
+#[test]
+fn m4_validate_gzip_2880_alignment() {
+    fn crc32_ieee(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &b in data {
+            crc ^= b as u32;
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xEDB8_8320u32 & mask);
+            }
+        }
+        !crc
+    }
+
+    fn stored_gzip(raw: &[u8], pad_to_2880: bool) -> Vec<u8> {
+        assert!(raw.len() <= u16::MAX as usize);
+        let len = raw.len() as u16;
+        let nlen = !len;
+        let crc = crc32_ieee(raw);
+        let base_overhead = 10 + 5 + 8; // hdr + stored block hdr + trailer
+        let mut out = Vec::new();
+        if pad_to_2880 {
+            let rem = (base_overhead + 2 + raw.len()) % 2880;
+            let xlen = ((2880 - rem) % 2880) as u16;
+            out.extend_from_slice(&[0x1F, 0x8B, 0x08, 0x04, 0, 0, 0, 0, 0, 0xFF]);
+            out.extend_from_slice(&xlen.to_le_bytes());
+            out.resize(out.len() + xlen as usize, b'P');
+        } else {
+            out.extend_from_slice(&[0x1F, 0x8B, 0x08, 0x00, 0, 0, 0, 0, 0, 0xFF]);
+        }
+        out.push(0x01); // BFINAL=1, BTYPE=00 (stored)
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&nlen.to_le_bytes());
+        out.extend_from_slice(raw);
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+        out
+    }
+
+    let dir = tempdir().unwrap();
+    let mut valid_raw = Vec::new();
+    let mut writer = astrosat_fits::FitsWriter::new(&mut valid_raw);
+    writer
+        .write_hdu(&astrosat_fits::Hdu::empty_primary())
+        .unwrap();
+    assert_eq!(valid_raw.len() % 2880, 0);
+
+    let valid_gz = dir.path().join("valid.fits.gz");
+    std::fs::write(&valid_gz, stored_gzip(&valid_raw, false)).unwrap();
+
+    let mut bad_raw = valid_raw.clone();
+    bad_raw.extend_from_slice(&[b'X'; 100]);
+    let bad_aligned_gz = dir.path().join("bad_2880_aligned.fits.gz");
+    let bad_bytes = stored_gzip(&bad_raw, true);
+    assert_eq!(bad_bytes.len() % 2880, 0);
+    std::fs::write(&bad_aligned_gz, bad_bytes).unwrap();
+
+    let mut p_ok = std::collections::HashMap::new();
+    p_ok.insert("path".to_string(), "valid.fits.gz".to_string());
+    p_ok.insert("strict".to_string(), "false".to_string());
+    let resp_ok = crate::fits_api::handle_validate(&p_ok, dir.path(), &[]).unwrap();
+    assert!(
+        resp_ok.valid,
+        "valid.fits.gz should pass: {:?}",
+        resp_ok.findings
+    );
+    assert_eq!(resp_ok.errors, 0);
+
+    let mut p_bad = std::collections::HashMap::new();
+    p_bad.insert("path".to_string(), "bad_2880_aligned.fits.gz".to_string());
+    p_bad.insert("strict".to_string(), "false".to_string());
+    let resp_bad = crate::fits_api::handle_validate(&p_bad, dir.path(), &[]).unwrap();
+    assert!(!resp_bad.valid);
+    assert!(resp_bad.errors >= 1);
+    assert!(
+        resp_bad.findings.iter().any(|f| f.message.contains("2880")),
+        "expected 2880-byte error, got {:?}",
+        resp_bad.findings
+    );
 }

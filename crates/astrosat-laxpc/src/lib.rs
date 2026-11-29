@@ -24,10 +24,11 @@ pub mod types;
 
 pub use background::{
     apply_lightcurve_gain_shift, background_lightcurve_shift_fraction, compute_gain_shift,
-    estimate_lxp30_density, eval_bspline_2d, eval_bspline_basis, recommend_rmf,
-    secular_background_scale, shift_background_spectrum, BackgroundCatalog, BackgroundCatalogEntry,
-    BackgroundModel2D, BackgroundPha, ChannelMap, GainEntry, GainShiftSolution, GainTable,
-    HvJumpTable, DEFAULT_DIURNAL_PERIOD_SEC,
+    estimate_lxp30_density, eval_bspline_2d, eval_bspline_basis, layer1_low_energy_cutoff_1024,
+    recommend_rmf, resolve_energy_range_for_day, secular_background_scale,
+    shift_background_spectrum, BackgroundCatalog, BackgroundCatalogEntry, BackgroundModel2D,
+    BackgroundPha, ChannelMap, GainEntry, GainShiftSolution, GainTable, HvJumpTable,
+    DEFAULT_DIURNAL_PERIOD_SEC,
 };
 pub use bb::{decode_bb_frame, BbcRecord, BbcSeries, UldQuartileSummary};
 pub use ea::{
@@ -42,22 +43,25 @@ pub use frames::{
 };
 pub use gti::{
     generate_standard_gti, interp_lon_deg, load_laxpc_tct_files, load_merged_mkf_files,
-    lxp10_uld_anomaly_threshold, utc_to_ins, GtiConfig, GtiResult,
+    lxp10_uld_anomaly_threshold, merge_mkf_tables, overlapping_bad_mkf_intervals, utc_to_ins,
+    GtiConfig, GtiResult, BAD_MKF_UTC_INTERVALS,
 };
 pub use pipeline::{
-    discover_l1_orbits, read_and_sort_l1_fits_frames, run_pipeline, run_unit_pipeline,
-    write_orbit_from_mkf, MultiUnitPipelineResult, OrbitInputFiles, PipelineConfig,
-    UnitPipelineResult,
+    discover_l1_orbits, extract_lightcurve, extract_spectrum, read_and_sort_l1_fits_frames,
+    run_pipeline, run_unit_pipeline, write_orbit_from_mkf, LightcurveConfig,
+    LightcurveExtractionResult, MultiUnitPipelineResult, OrbitInputFiles, PipelineConfig,
+    SpectrumConfig, SpectrumExtractionResult, UnitPipelineResult,
 };
 pub use products::{
     bin_events_raw, build_calibrated_events, build_lightcurve, build_spectrum,
     compute_bin_gap_fractions, compute_gti_frame_gap_loss, deadtime_correct_rate, deadtime_factor,
     smooth_all_counts_for_deadtime, write_ascii_lc, write_ascii_pha, write_format_a_event_fits,
-    write_format_a_event_fits_with_channels, write_format_b_event_fits, write_gti_fits,
-    write_lightcurve_fits, write_orbit_fits, write_spectrum_fits, CalibratedEvent, LaxpcLightCurve,
-    LaxpcSpectrum, RawBinnedCounts,
+    write_format_a_event_fits_with_channels, write_format_a_event_fits_with_options,
+    write_format_b_event_fits, write_gti_fits, write_lightcurve_fits, write_orbit_fits,
+    write_spectrum_fits, CalibratedEvent, LaxpcLightCurve, LaxpcSpectrum, RawBinnedCounts,
 };
 pub use types::{
-    utc_to_mission_day, AnodeSelection, EventFilter, LaxpcUnit, BBC_BIN_SEC,
-    DEADTIME_RATE_GUARD_CPS, DEFAULT_DEADTIME_SEC, L1_FRAME_SIZE, STBG_CLOCK_HZ,
+    utc_to_mission_day, AnodeSelection, BackgroundMethod, EventFilter, LaxpcUnit, LaxpcWarning,
+    LaxpcWarningKind, BBC_BIN_SEC, DEADTIME_RATE_GUARD_CPS, DEFAULT_DEADTIME_SEC, L1_FRAME_SIZE,
+    STBG_CLOCK_HZ,
 };

@@ -3,11 +3,21 @@
 use astrosat_core::gti::{GtiInterval, GtiSet};
 use astrosat_core::mkf::MkfTable;
 use astrosat_core::tct::{LaxpcTct, TctTable};
-use astrosat_fits::{validate_ogip, FitsFile, OgipMeta};
+use astrosat_fits::{validate_ogip, write_fits, BinTableBuilder, FitsFile, Hdu, OgipMeta};
 use astrosat_laxpc::*;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use tempfile::tempdir;
+
+fn test_data_dir() -> Option<PathBuf> {
+    let raw = std::env::var_os("ASTROSAT_TEST_DATA")?;
+    if raw.is_empty() {
+        return None;
+    }
+    let p = PathBuf::from(raw);
+    p.is_dir().then_some(p)
+}
 
 /// Helper to construct a valid synthetic 2242-byte EA frame with configurable header & payload words.
 fn make_ea_frame(
@@ -193,7 +203,10 @@ fn stage2_ea_frame_decode_coarse_markers_and_gaps() {
     // Internal frame gap >= 50 ms should be detected
     assert_eq!(stream.frame_gaps.len(), 1);
     let gap_dur = stream.frame_gaps[0].1 - stream.frame_gaps[0].0;
-    assert!((gap_dur - 0.25).abs() < 0.01, "expected ~0.25 s gap, got {gap_dur}");
+    assert!(
+        (gap_dur - 0.25).abs() < 0.01,
+        "expected ~0.25 s gap, got {gap_dur}"
+    );
 }
 
 #[test]
@@ -324,7 +337,12 @@ fn stage4_tct_roundtrip_and_standard_gti_elv_saa_merge_drop() {
     .unwrap();
 
     // Expect exactly 2 intervals: [1000..1030] (30s) and [1065..1100] (35s); 3s island dropped!
-    assert_eq!(res.gti_ins.len(), 2, "got intervals: {:?}", res.gti_ins.intervals());
+    assert_eq!(
+        res.gti_ins.len(),
+        2,
+        "got intervals: {:?}",
+        res.gti_ins.intervals()
+    );
     assert!((res.gross_exposure_sec - 65.0).abs() < 1.5);
     assert!((res.frame_gap_loss_sec - 0.2).abs() < 1e-6);
     assert!((res.net_exposure_sec - (res.gross_exposure_sec - 0.2)).abs() < 1e-6);
@@ -416,7 +434,15 @@ fn stage5_deadtime_math_smoothing_and_ogip_fits_roundtrip() {
     .unwrap();
     let f_evn = FitsFile::open(&p_evn).unwrap();
     assert!(validate_ogip(&f_evn).is_empty());
-    assert_eq!(f_evn.hdu_by_name("LAXPC_MODE_EA").unwrap().as_bintable().unwrap().nrows(), 2);
+    assert_eq!(
+        f_evn
+            .hdu_by_name("LAXPC_MODE_EA")
+            .unwrap()
+            .as_bintable()
+            .unwrap()
+            .nrows(),
+        2
+    );
 
     let p_fa = dir.path().join("level2.event.fits");
     write_format_a_event_fits(&p_fa, &evs, &gti_utc, &meta).unwrap();
@@ -451,17 +477,12 @@ fn stage5_deadtime_math_smoothing_and_ogip_fits_roundtrip() {
 
 #[test]
 fn stage6_gain_alignment_hv_jumps_rmf_and_2d_background_model() {
-    let ref_dir = std::env::var("ASTROSAT_TEST_DATA")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| std::path::PathBuf::from("/mnt/d/ISRO/data"))
-        .join("ref_src/laxpc");
-    if !ref_dir.exists() {
-        eprintln!(
-            "Skipping stage6 gain/background reference test (ref_src not present: {})",
-            ref_dir.display()
-        );
+    let Some(ref_dir) = test_data_dir()
+        .map(|d| d.join("ref_src/laxpc"))
+        .filter(|p| p.is_dir())
+    else {
         return;
-    }
+    };
 
     let gt = GainTable::from_file(&ref_dir.join("gaina8.dat")).unwrap();
     let hv = HvJumpTable::from_file(&ref_dir.join("lxhv.dat")).unwrap();
@@ -508,15 +529,9 @@ fn stage6_gain_alignment_hv_jumps_rmf_and_2d_background_model() {
     // Background spectrum gain shifting preserves total flux within ~2% for small shift
     let bkg_pha = BackgroundPha::from_file(&ref_dir.join("backlxp10jan16.pha")).unwrap();
     assert_eq!(bkg_pha.rates.len(), 512);
-    let shifted = shift_background_spectrum(
-        LaxpcUnit::Lxp10,
-        1.5,
-        1.0,
-        101.0,
-        &cmap10,
-        &bkg_pha.rates,
-    )
-    .unwrap();
+    let shifted =
+        shift_background_spectrum(LaxpcUnit::Lxp10, 1.5, 1.0, 101.0, &cmap10, &bkg_pha.rates)
+            .unwrap();
     let sum_orig: f64 = bkg_pha.rates.iter().map(|r| r[10]).sum();
     let sum_sh: f64 = shifted.iter().map(|r| r[10]).sum();
     assert!(
@@ -531,11 +546,20 @@ fn stage6_gain_alignment_hv_jumps_rmf_and_2d_background_model() {
     let r1 = model.evaluate(100.0, 0.0, 189_910_000.0);
     let r2 = model.evaluate(100.0, 0.0, 189_910_000.0 + 21_124.0); // quarter diurnal period later
     assert!(r1 > 150.0 && r1 < 350.0, "unexpected 2D bkg rate: {r1}");
-    assert!((r1 - r2).abs() > 0.01, "expected diurnal modulation between {r1} and {r2}");
+    assert!(
+        (r1 - r2).abs() > 0.01,
+        "expected diurnal modulation between {r1} and {r2}"
+    );
 
     // RMF recommendations across units and epochs
-    assert_eq!(recommend_rmf(LaxpcUnit::Lxp10, 101.0, 239.1, false, false), "lx10v1.1.rmf");
-    assert_eq!(recommend_rmf(LaxpcUnit::Lxp20, 101.0, 224.1, true, true), "lx20L1SEv1.0.rmf");
+    assert_eq!(
+        recommend_rmf(LaxpcUnit::Lxp10, 101.0, 239.1, false, false),
+        "lx10v1.1.rmf"
+    );
+    assert_eq!(
+        recommend_rmf(LaxpcUnit::Lxp20, 101.0, 224.1, true, true),
+        "lx20L1SEv1.0.rmf"
+    );
     assert!(recommend_rmf(LaxpcUnit::Lxp30, 400.0, 240.0, false, false).contains("rho"));
 }
 
@@ -590,7 +614,9 @@ fn audit_regressions_safety_math_and_edge_cases() {
         cols.insert(k.to_string(), vec![7000.0, 7000.0]);
     }
     let bad_mkf = MkfTable::from_columns(vec![1.0e8, 2.0e8], cols).unwrap();
-    assert!(write_orbit_from_mkf(&dir.path().join("bad.orb"), &bad_mkf, &OgipMeta::default()).is_err());
+    assert!(
+        write_orbit_from_mkf(&dir.path().join("bad.orb"), &bad_mkf, &OgipMeta::default()).is_err()
+    );
 
     // 5. interp_lon_deg guards 359 -> 1 deg wrap discontinuity (does not return ~180 deg)
     let lon_wrap = interp_lon_deg(&[0.0, 10.0], &[359.0, 1.0], 5.0);
@@ -598,11 +624,7 @@ fn audit_regressions_safety_math_and_edge_cases() {
 
     // 6. Empty auto-GTI intersected with non-empty user_gti must remain empty (∅ ∩ U = ∅)
     let tct = LaxpcTct::new(
-        TctTable::from_pairs(
-            vec![189_900_000.0, 189_900_100.02],
-            vec![1000.0, 1100.0],
-        )
-        .unwrap(),
+        TctTable::from_pairs(vec![189_900_000.0, 189_900_100.02], vec![1000.0, 1100.0]).unwrap(),
     )
     .unwrap();
     let mut mkf_cols = HashMap::new();
@@ -659,43 +681,81 @@ fn audit_regressions_safety_math_and_edge_cases() {
     // Single-epoch query uses gaina8.dat verbatim (220.0, NOT 230.1 - 0.00571*600 = 226.674)
     assert!((gt.peak_30kev_at(LaxpcUnit::Lxp20, 600.0, None).unwrap() - 220.0).abs() < 1e-9);
     // Unpaired (source=600, bkg=100) uses gaina8.dat (220.0 vs 224.0)
-    let sol_unpaired =
-        compute_gain_shift(LaxpcUnit::Lxp20, 600.0, 100.0, None, &gt, None, false, false).unwrap();
+    let sol_unpaired = compute_gain_shift(
+        LaxpcUnit::Lxp20,
+        600.0,
+        100.0,
+        None,
+        &gt,
+        None,
+        false,
+        false,
+    )
+    .unwrap();
     assert!((sol_unpaired.source_peak_ch - 220.0).abs() < 1e-9);
     assert!((sol_unpaired.background_peak_ch - 224.0).abs() < 1e-9);
     // Paired (> 550) uses linear drift fit (230.1 - 0.00571*day)
-    let sol_paired =
-        compute_gain_shift(LaxpcUnit::Lxp20, 700.0, 600.0, None, &gt, None, false, false).unwrap();
+    let sol_paired = compute_gain_shift(
+        LaxpcUnit::Lxp20,
+        700.0,
+        600.0,
+        None,
+        &gt,
+        None,
+        false,
+        false,
+    )
+    .unwrap();
     assert!((sol_paired.source_peak_ch - (230.1 - 0.00571 * 700.0)).abs() < 1e-9);
     assert!((sol_paired.background_peak_ch - (230.1 - 0.00571 * 600.0)).abs() < 1e-9);
     // Paired (> 2977) uses post-HV-reset linear drift fit
-    let sol_post =
-        compute_gain_shift(LaxpcUnit::Lxp20, 3050.0, 3000.0, None, &gt, None, false, false)
-            .unwrap();
+    let sol_post = compute_gain_shift(
+        LaxpcUnit::Lxp20,
+        3050.0,
+        3000.0,
+        None,
+        &gt,
+        None,
+        false,
+        false,
+    )
+    .unwrap();
     assert!((sol_post.source_peak_ch - (228.2 - 0.00571 * (3050.0 - 2977.0))).abs() < 1e-9);
     assert!((sol_post.background_peak_ch - (228.2 - 0.00571 * (3000.0 - 2977.0))).abs() < 1e-9);
 
-    // 8. BackgroundCatalog resolves exact HV-jump background peaks (`#81` aug17 LX30 & apr18 LX10)
-    let ref_dir = std::env::var("ASTROSAT_TEST_DATA")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| std::path::PathBuf::from("/mnt/d/ISRO/data"))
-        .join("ref_src/laxpc");
+    // 8. BackgroundCatalog resolves exact HV-jump background peaks (aug17 LX30 & apr18 LX10)
     let cat_builtin = BackgroundCatalog::builtin();
     assert_eq!(
-        cat_builtin.lookup_peak_30kev(LaxpcUnit::Lxp30, Some(Path::new("backlxp30aug17.pha")), 694.0),
+        cat_builtin.lookup_peak_30kev(
+            LaxpcUnit::Lxp30,
+            Some(Path::new("backlxp30aug17.pha")),
+            694.0
+        ),
         Some(213.0)
     );
     assert_eq!(
-        cat_builtin.lookup_peak_30kev(LaxpcUnit::Lxp10, Some(Path::new("backlxp10apr18.pha")), 917.0),
+        cat_builtin.lookup_peak_30kev(
+            LaxpcUnit::Lxp10,
+            Some(Path::new("backlxp10apr18.pha")),
+            917.0
+        ),
         Some(157.8)
     );
     // Day-only fallback (renamed file like `lxp3level2back.pha`) still matches `|ndayb - ndy| < 2`
     assert_eq!(
-        cat_builtin.lookup_peak_30kev(LaxpcUnit::Lxp30, Some(Path::new("lxp3level2back.pha")), 694.0),
+        cat_builtin.lookup_peak_30kev(
+            LaxpcUnit::Lxp30,
+            Some(Path::new("lxp3level2back.pha")),
+            694.0
+        ),
         Some(213.0)
     );
-    if ref_dir.is_dir() {
-        let cat_file = BackgroundCatalog::load_or_builtin(&[Some(ref_dir.as_path())]);
+    if let Some(ref_dir) = test_data_dir()
+        .map(|d| d.join("ref_src/laxpc"))
+        .filter(|p| p.is_dir())
+    {
+        let ref_dir = ref_dir.as_path();
+        let cat_file = BackgroundCatalog::load_or_builtin(&[Some(ref_dir)]);
         let gt_real = GainTable::from_file(&ref_dir.join("gaina8.dat")).unwrap();
         let hv_real = HvJumpTable::from_file(&ref_dir.join("lxhv.dat")).unwrap();
 
@@ -739,13 +799,28 @@ fn audit_regressions_safety_math_and_edge_cases() {
             sol_apr18.delta_ch_30kev
         );
 
-        // 9. Post-day-917 LAXPC10 shifted .channel map selection (`#105` backshiftv3.f:334-346)
-        assert_eq!(ChannelMap::filename_for_day(LaxpcUnit::Lxp10, 900.0), "lxp10.channel");
-        assert_eq!(ChannelMap::filename_for_day(LaxpcUnit::Lxp10, 950.0), "lxp10cshm141v2.2.channel");
-        assert_eq!(ChannelMap::filename_for_day(LaxpcUnit::Lxp10, 1000.0), "lxp10cshm175v2.2.channel");
-        assert_eq!(ChannelMap::filename_for_day(LaxpcUnit::Lxp10, 1050.0), "lxp10cshm197v2.2.channel");
-        assert_eq!(ChannelMap::filename_for_day(LaxpcUnit::Lxp10, 1200.0), "lxp10cshm212v2.2.channel");
-        let cmap_950 = ChannelMap::from_caldb_for_day(&ref_dir, LaxpcUnit::Lxp10, 950.0).unwrap();
+        // 9. Post-day-917 LAXPC10 shifted .channel map selection (`backshiftv3.f:334-346`)
+        assert_eq!(
+            ChannelMap::filename_for_day(LaxpcUnit::Lxp10, 900.0),
+            "lxp10.channel"
+        );
+        assert_eq!(
+            ChannelMap::filename_for_day(LaxpcUnit::Lxp10, 950.0),
+            "lxp10cshm141v2.2.channel"
+        );
+        assert_eq!(
+            ChannelMap::filename_for_day(LaxpcUnit::Lxp10, 1000.0),
+            "lxp10cshm175v2.2.channel"
+        );
+        assert_eq!(
+            ChannelMap::filename_for_day(LaxpcUnit::Lxp10, 1050.0),
+            "lxp10cshm197v2.2.channel"
+        );
+        assert_eq!(
+            ChannelMap::filename_for_day(LaxpcUnit::Lxp10, 1200.0),
+            "lxp10cshm212v2.2.channel"
+        );
+        let cmap_950 = ChannelMap::from_caldb_for_day(ref_dir, LaxpcUnit::Lxp10, 950.0).unwrap();
         let pha_apr18 = BackgroundPha::from_file(&p_apr18).unwrap();
         let sh_apr18 = shift_background_spectrum(
             LaxpcUnit::Lxp10,
@@ -768,4 +843,716 @@ fn audit_regressions_safety_math_and_edge_cases() {
             "expected fshbk ~ 0.550028 with lxp10cshm141v2.2.channel, got {fshbk}"
         );
     }
+}
+
+fn write_synthetic_mkf_fits(
+    path: &Path,
+    times: &[f64],
+    roll_ra: &[f64],
+    elv: &[f64],
+    lon: &[f64],
+    lat: &[f64],
+    posx: &[f64],
+) {
+    let n = times.len();
+    let p0 = vec![7000.0_f64; n];
+    let v0 = vec![7.5_f64; n];
+    let ang_off = vec![0.02_f64; n];
+    let mkf_hdu = BinTableBuilder::new("MKF")
+        .add_f64("TIME", Some("s"), times.to_vec())
+        .add_f64("ROLL_RA", Some("deg"), roll_ra.to_vec())
+        .add_f64("ELV", Some("deg"), elv.to_vec())
+        .add_f64("EARTHLON", Some("deg"), lon.to_vec())
+        .add_f64("EARTHLAT", Some("deg"), lat.to_vec())
+        .add_f64("ANG_OFFSET", Some("deg"), ang_off)
+        .add_f64("POSX", Some("km"), posx.to_vec())
+        .add_f64("POSY", Some("km"), p0.clone())
+        .add_f64("POSZ", Some("km"), p0)
+        .add_f64("VELX", Some("km/s"), v0.clone())
+        .add_f64("VELY", Some("km/s"), v0.clone())
+        .add_f64("VELZ", Some("km/s"), v0)
+        .build()
+        .unwrap();
+    let mut primary = Hdu::empty_primary();
+    primary
+        .header
+        .set_str("OBJECT", "SYNTH", "synthetic target");
+    primary.header.set_str("OBS_ID", "9000009999", "obs id");
+    write_fits(path, &mut [primary, mkf_hdu], false).unwrap();
+}
+
+fn write_synthetic_tct_fits(path: &Path, sps_start: f64, ins_start: f64, duration: f64) {
+    let sps = vec![sps_start, sps_start + duration * 1.0001];
+    let ins = vec![ins_start, ins_start + duration];
+    let tct_hdu = BinTableBuilder::new("TCT")
+        .add_f64("SPS_TIME", Some("s"), sps)
+        .add_f64("INSTRUMENT_TIME", Some("s"), ins)
+        .build()
+        .unwrap();
+    write_fits(path, &mut [Hdu::empty_primary(), tct_hdu], false).unwrap();
+}
+
+fn write_synthetic_ea_fits(
+    path: &Path,
+    unit_id: u8,
+    ins_start: f64,
+    _utc_start: f64,
+    n_secs: usize,
+    phas_per_sec: &[u16],
+) {
+    const STBG_EPOCH_OFFSET_SEC: f64 = 1.8121823219164e8;
+    // Emit 25 frames per ~1.024 s (every 4096 ticks = 40.96 ms < 50 ms frame-gap threshold)
+    // with 6 events per frame (EOF truncation keeps 5 -> ~122 cps >= 80 cps threshold).
+    let frames_per_sec = 25usize;
+    let events_per_frame = 6usize;
+    let total_frames = n_secs * frames_per_sec;
+    let base_stbg = (((ins_start * STBG_CLOCK_HZ) as u64) / 256) * 256;
+    let mut rows: Vec<Vec<u8>> = Vec::with_capacity(total_frames);
+
+    for f_idx in 0..total_frames {
+        let stbg = base_stbg + (f_idx as u64) * 4096;
+        let t_ins = stbg as f64 / STBG_CLOCK_HZ;
+        let coarse = (stbg >> 8) as u32;
+        let mut frame_words = Vec::with_capacity(1 + events_per_frame);
+        frame_words.push([
+            COARSE_TIME_MARKER,
+            ((coarse >> 16) & 0xFF) as u8,
+            ((coarse >> 8) & 0xFF) as u8,
+            (coarse & 0xFF) as u8,
+            0,
+        ]);
+        for e_idx in 0..events_per_frame {
+            let pha = phas_per_sec[(f_idx * events_per_frame + e_idx) % phas_per_sec.len()];
+            let fine = ((e_idx + 1) * 20) as u8;
+            let anode = ((e_idx % 2) + 1) as u8; // A1 or A2 (Layer 1)
+            frame_words.push(encode_ea_word(fine, anode, 0, pha, 0, 0, 0));
+        }
+        rows.push(make_ea_frame(
+            STBG_EPOCH_OFFSET_SEC + t_ins,
+            unit_id,
+            (f_idx + 1) as u16,
+            stbg,
+            0,
+            &frame_words,
+            true,
+        ));
+    }
+    let flat: Vec<u8> = rows.into_iter().flatten().collect();
+    let ea_hdu = BinTableBuilder::new("LAXPC_MODEEA")
+        .add_vec_u8("FRAME", None, L1_FRAME_SIZE, flat)
+        .build()
+        .unwrap();
+    write_fits(path, &mut [Hdu::empty_primary(), ea_hdu], false).unwrap();
+}
+
+#[test]
+fn mkf_single_and_multi_orbit_glitch_filtering_and_merge() {
+    let dir = tempdir().unwrap();
+    let mkf1 = dir.path().join("orb1.mkf");
+    // Row 0: t <= 1e5 (glitch)
+    // Row 1: valid 189900000.0
+    // Row 2: dt < 10 ms (189900000.005) (glitch)
+    // Row 3: ROLL_RA = NaN (glitch)
+    // Row 4: ROLL_RA = 500.0 (glitch)
+    // Row 5: POSX = NaN (glitch)
+    // Row 6: valid 189900001.0
+    let times = vec![
+        50_000.0,
+        189_900_000.0,
+        189_900_000.005,
+        189_900_000.5,
+        189_900_000.8,
+        189_900_000.9,
+        189_900_001.0,
+    ];
+    let roll_ra = vec![83.0, 83.0, 83.0, f64::NAN, 500.0, 83.0, 83.5];
+    let elv = vec![30.0; 7];
+    let lon = vec![100.0; 7];
+    let lat = vec![0.0; 7];
+    let posx = vec![7000.0, 7000.0, 7000.0, 7000.0, 7000.0, f64::NAN, 7001.0];
+    write_synthetic_mkf_fits(&mkf1, &times, &roll_ra, &elv, &lon, &lat, &posx);
+
+    // Single-file MKF must NOT bypass glitch filtering!
+    let filtered = load_merged_mkf_files(&[&mkf1]).unwrap();
+    assert_eq!(filtered.times(), &[189_900_000.0, 189_900_001.0]);
+    assert_eq!(filtered.column("ROLL_RA").unwrap(), &[83.0, 83.5]);
+
+    // Merge across two disjoint/overlapping MKF tables
+    let mkf2 = dir.path().join("orb2.mkf");
+    write_synthetic_mkf_fits(
+        &mkf2,
+        &[189_900_001.002, 189_900_002.0],
+        &[83.5, 84.0],
+        &[30.0, 30.0],
+        &[100.0, 100.0],
+        &[0.0, 0.0],
+        &[7001.0, 7002.0],
+    );
+    let f2 = load_merged_mkf_files(&[&mkf2]).unwrap();
+    let merged = merge_mkf_tables(&[&filtered, &f2]).unwrap();
+    assert_eq!(
+        merged.times(),
+        &[189_900_000.0, 189_900_001.0, 189_900_002.0]
+    );
+}
+
+#[test]
+fn pipeline_post2018_missing_units_and_epoch_channel_map_and_warnings() {
+    let dir = tempdir().unwrap();
+    let orb_dir = dir.path().join("01509");
+    let lxp2_ea_dir = orb_dir.join("lxp2").join("modeEA");
+    std::fs::create_dir_all(&lxp2_ea_dir).unwrap();
+
+    // Mission day 950 -> UTC ~ (950 + 2096) * 86400 = 263_174_400.0
+    let t_utc0 = (950.0 + 2096.0) * 86_400.0;
+    let n_secs = 20usize;
+    let times: Vec<f64> = (0..=n_secs).map(|i| t_utc0 + i as f64).collect();
+    let roll_ra = vec![83.0; times.len()];
+    let elv = vec![30.0; times.len()];
+    let lon = vec![100.0; times.len()];
+    let lat = vec![0.0; times.len()];
+    let posx = vec![7000.0; times.len()];
+    write_synthetic_mkf_fits(
+        &orb_dir.join("synth.mkf"),
+        &times,
+        &roll_ra,
+        &elv,
+        &lon,
+        &lat,
+        &posx,
+    );
+    write_synthetic_tct_fits(&orb_dir.join("synth.tct"), t_utc0 - 1.0, 1000.0, 40.0);
+    // Emit 100 events/sec (>= 80 cps threshold) at PHA=120
+    let phas = vec![120u16; 100];
+    write_synthetic_ea_fits(
+        &lxp2_ea_dir.join("synth_lxp2EA_level1.fits"),
+        2,
+        1001.0,
+        t_utc0,
+        n_secs,
+        &phas,
+    );
+
+    // 1. Default units=ALL on Lxp20-only archive skips Lxp10 & Lxp30 gracefully with MissingUnitSkipped warnings
+    let out_all = dir.path().join("out_all");
+    let res_all = run_pipeline(&PipelineConfig {
+        input_dir: Some(dir.path().to_path_buf()),
+        output_dir: out_all,
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(res_all.unit_results.len(), 1);
+    assert_eq!(res_all.unit_results[0].unit, LaxpcUnit::Lxp20);
+    let skipped_units: Vec<_> = res_all
+        .warnings
+        .iter()
+        .filter(|w| w.kind == LaxpcWarningKind::MissingUnitSkipped)
+        .filter_map(|w| w.unit)
+        .collect();
+    assert_eq!(skipped_units, vec![LaxpcUnit::Lxp10, LaxpcUnit::Lxp30]);
+
+    // 2. Explicit missing unit fails
+    let err_explicit = run_pipeline(&PipelineConfig {
+        input_dir: Some(dir.path().to_path_buf()),
+        output_dir: dir.path().join("out_exp"),
+        units: vec![LaxpcUnit::Lxp10],
+        ..Default::default()
+    })
+    .unwrap_err();
+    assert!(matches!(err_explicit, LaxpcError::MissingInput(_)));
+
+    // 3. allow_missing_units: Some(false) with units=ALL fails
+    let err_strict = run_pipeline(&PipelineConfig {
+        input_dir: Some(dir.path().to_path_buf()),
+        output_dir: dir.path().join("out_strict"),
+        allow_missing_units: Some(false),
+        ..Default::default()
+    })
+    .unwrap_err();
+    assert!(matches!(err_strict, LaxpcError::MissingInput(_)));
+
+    // 4. Empty directory (0 units found) fails even when allow_missing_units=true
+    let empty_dir = dir.path().join("empty_obs");
+    std::fs::create_dir_all(&empty_dir).unwrap();
+    let err_zero = run_pipeline(&PipelineConfig {
+        input_dir: Some(empty_dir),
+        output_dir: dir.path().join("out_zero"),
+        allow_missing_units: Some(true),
+        ..Default::default()
+    })
+    .unwrap_err();
+    assert!(matches!(err_zero, LaxpcError::MissingInput(_)));
+
+    // 5. Epoch-shifted ChannelMap for energy_range_kev on Lxp10 at day 950
+    let lxp1_ea_dir = orb_dir.join("lxp1").join("modeEA");
+    std::fs::create_dir_all(&lxp1_ea_dir).unwrap();
+    write_synthetic_ea_fits(
+        &lxp1_ea_dir.join("synth_lxp1EA_level1.fits"),
+        1,
+        1001.0,
+        t_utc0,
+        n_secs,
+        &phas,
+    );
+    let caldb = dir.path().join("caldb");
+    std::fs::create_dir_all(&caldb).unwrap();
+    // Nominal lxp10.channel: ch i -> [i*0.5, (i+1)*0.5]
+    let mut nom_txt = String::new();
+    let mut sh_txt = String::new();
+    for i in 0..512 {
+        nom_txt.push_str(&format!(
+            "{:.3} {:.3}\n",
+            i as f64 * 0.5,
+            (i + 1) as f64 * 0.5
+        ));
+        // Shifted map at day 950: 10..20 keV maps to much higher channels!
+        sh_txt.push_str(&format!(
+            "{:.3} {:.3}\n",
+            i as f64 * 0.2,
+            (i + 1) as f64 * 0.2
+        ));
+    }
+    std::fs::write(caldb.join("lxp10.channel"), nom_txt).unwrap();
+    std::fs::write(caldb.join("lxp10cshm141v2.2.channel"), sh_txt).unwrap();
+
+    let (p_lo, p_hi, _) =
+        resolve_energy_range_for_day(&caldb, LaxpcUnit::Lxp10, 950.0, 10.0, 20.0).unwrap();
+    assert!(
+        p_lo > 80 && p_hi <= 201,
+        "expected shifted channels, got {p_lo}..{p_hi}"
+    );
+
+    let res_er = run_pipeline(&PipelineConfig {
+        input_dir: Some(dir.path().to_path_buf()),
+        output_dir: dir.path().join("out_er"),
+        units: vec![LaxpcUnit::Lxp10],
+        caldb_dir: Some(caldb.clone()),
+        filter: EventFilter {
+            energy_range_kev: Some((10.0, 20.0)),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .unwrap();
+    let lc_file = FitsFile::open(&res_er.unit_results[0].lightcurve_fits_path).unwrap();
+    let chanrang = lc_file
+        .hdu_by_name("RATE")
+        .unwrap()
+        .header()
+        .get_str("CHANRANG")
+        .unwrap();
+    assert_eq!(chanrang.trim(), format!("{p_lo} - {p_hi}"));
+
+    // 6. Missing channel map warning when bkg_pha + gaina8.dat are present without .channel
+    let caldb_no_ch = dir.path().join("caldb_noch");
+    std::fs::create_dir_all(&caldb_no_ch).unwrap();
+    std::fs::write(
+        caldb_no_ch.join("gaina8.dat"),
+        "900.0 240.0 15.0 470.0 15.0 220.0 15.0 450.0 15.0\n1000.0 240.0 15.0 470.0 15.0 220.0 15.0 450.0 15.0\n",
+    )
+    .unwrap();
+    let mut bkg_pha_txt =
+        String::from("#  Exposure = 1000.0  lxp2  Channels: 0 255  day: 950  rate: 100.0\n");
+    for ch in 0..256 {
+        bkg_pha_txt.push_str(&format!("{ch:5}"));
+        for _ in 0..10 {
+            bkg_pha_txt.push_str("  0.1000E+00");
+        }
+        bkg_pha_txt.push_str("  0.7000E+00\n");
+    }
+    let bkg_pha_path = dir.path().join("backlxp20synth.pha");
+    std::fs::write(&bkg_pha_path, bkg_pha_txt).unwrap();
+
+    let res_noch = run_pipeline(&PipelineConfig {
+        input_dir: Some(dir.path().to_path_buf()),
+        output_dir: dir.path().join("out_noch"),
+        units: vec![LaxpcUnit::Lxp20],
+        caldb_dir: Some(caldb_no_ch),
+        background_pha_path: Some(bkg_pha_path),
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(res_noch.unit_results[0]
+        .warnings
+        .iter()
+        .any(|w| w.kind == LaxpcWarningKind::MissingChannelMap));
+}
+
+#[test]
+fn recommend_rmf_nul_minus_2_anodes_bad_mkf_and_format_a_options() {
+    // 1. recommend_rmf fixes lx10*SEv1.0.rmf while preserving L1SEv1.1.rmf and v2.2
+    assert_eq!(
+        recommend_rmf(LaxpcUnit::Lxp10, 101.0, 239.1, false, true),
+        "lx10SEv1.0.rmf"
+    );
+    assert_eq!(
+        recommend_rmf(LaxpcUnit::Lxp10, 101.0, 241.1, false, true),
+        "lx10cshp02SEv1.0.rmf"
+    );
+    assert_eq!(
+        recommend_rmf(LaxpcUnit::Lxp10, 101.0, 237.1, false, true),
+        "lx10cshm02SEv1.0.rmf"
+    );
+    assert_eq!(
+        recommend_rmf(LaxpcUnit::Lxp10, 101.0, 239.1, true, true),
+        "lx10L1SEv1.1.rmf"
+    );
+    assert_eq!(
+        recommend_rmf(LaxpcUnit::Lxp10, 101.0, 239.1, true, false),
+        "lx10L1v1.1.rmf"
+    );
+    assert_eq!(
+        recommend_rmf(LaxpcUnit::Lxp10, 101.0, 239.1, false, false),
+        "lx10v1.1.rmf"
+    );
+    assert_eq!(
+        recommend_rmf(LaxpcUnit::Lxp10, 1200.0, 27.0, false, true),
+        "lx10cshm212SEv2.2.rmf"
+    );
+    assert_eq!(
+        recommend_rmf(LaxpcUnit::Lxp10, 3000.0, 35.0, false, true),
+        "lx10cshm220SEv2.2.rmf"
+    );
+    assert_eq!(
+        recommend_rmf(LaxpcUnit::Lxp20, 101.0, 224.1, false, true),
+        "lx20SEv1.0.rmf"
+    );
+
+    // 2. nul=-2 cutoff & Layer-1 <20 keV rate sum
+    assert_eq!(layer1_low_energy_cutoff_1024(LaxpcUnit::Lxp10, 2.0e8), 200);
+    assert_eq!(layer1_low_energy_cutoff_1024(LaxpcUnit::Lxp10, 2.7e8), 100);
+    assert_eq!(layer1_low_energy_cutoff_1024(LaxpcUnit::Lxp20, 2.7e8), 200);
+
+    let mut rates_512 = vec![[0.0; 11]; 512];
+    for (i, row) in rates_512.iter_mut().enumerate() {
+        row[0] = 1.0; // A1
+        row[1] = 2.0; // A2
+        row[10] = if i < 200 { 10.0 } else { 1.0 };
+    }
+    let pha512 = BackgroundPha {
+        exposure: 1000.0,
+        mission_day: 100.0,
+        rates: rates_512,
+    };
+    // ncf = 2 -> (i + 1) * 2 <= 200 => 100 channels * (1+2) = 300
+    assert!((pha512.layer1_low_energy_rate(LaxpcUnit::Lxp10, 2.0e8) - 300.0).abs() < 1e-9);
+    // post-2.59736e8 on Lxp10: ncl = 100 -> 50 channels * (1+2) = 150
+    assert!((pha512.layer1_low_energy_rate(LaxpcUnit::Lxp10, 2.7e8) - 150.0).abs() < 1e-9);
+
+    // 3. AnodeSelection FromStr
+    assert_eq!(
+        AnodeSelection::from_str("all").unwrap(),
+        AnodeSelection::AllMain
+    );
+    assert_eq!(
+        AnodeSelection::from_str("l1").unwrap(),
+        AnodeSelection::Layer1
+    );
+    assert_eq!(
+        AnodeSelection::from_str("layer2").unwrap(),
+        AnodeSelection::Layer2
+    );
+    assert_eq!(
+        AnodeSelection::from_str("a5").unwrap(),
+        AnodeSelection::SingleAnode(5)
+    );
+    assert_eq!(
+        AnodeSelection::from_str("1,a2,3").unwrap(),
+        AnodeSelection::Custom(vec![1, 2, 3])
+    );
+    assert!(AnodeSelection::from_str("11").is_err());
+
+    // 4. BackgroundCatalog nearest_active_entry skips 999.0 sentinels
+    let cat = BackgroundCatalog::builtin();
+    let nearest_lxp30 = cat.nearest_active_entry(LaxpcUnit::Lxp30, 1000.0).unwrap();
+    assert_eq!(nearest_lxp30.short_name, "feb18");
+
+    // 5. 4 bad-MKF UTC intervals
+    assert_eq!(
+        overlapping_bad_mkf_intervals(2.6530e8, 2.6537e8),
+        vec![(2.6536e8, 2.6544e8)]
+    );
+    assert_eq!(
+        overlapping_bad_mkf_intervals(3.1755e8, 3.1760e8),
+        vec![(3.1752e8, 3.1763e8)]
+    );
+    assert_eq!(
+        overlapping_bad_mkf_intervals(3.3760e8, 3.3762e8),
+        vec![(3.3756e8, 3.3765e8)]
+    );
+    assert_eq!(
+        overlapping_bad_mkf_intervals(3.4890e8, 3.4892e8),
+        vec![(3.4888e8, 3.4896e8)]
+    );
+    assert!(overlapping_bad_mkf_intervals(1.8990e8, 1.8995e8).is_empty());
+
+    // 6. Format-A configurable EVENTS HDU name + earth_occultation/anodes wrappers
+    let dir = tempdir().unwrap();
+    let p_fa = dir.path().join("events_named.fits");
+    let evs = vec![CalibratedEvent {
+        time_utc: 189_907_201.5,
+        channel: 45,
+        anode_id: 1,
+        layer: 1,
+        detector_id: 1,
+    }];
+    let meta = OgipMeta {
+        instrume: "LAXPC".into(),
+        tstart: 189_907_200.0,
+        tstop: 189_907_300.0,
+        exposure: 100.0,
+        ..Default::default()
+    };
+    write_format_a_event_fits_with_options(
+        &p_fa,
+        &evs,
+        &[(189_907_200.0, 189_907_300.0)],
+        1024,
+        "EVENTS",
+        &meta,
+    )
+    .unwrap();
+    let f_fa = FitsFile::open(&p_fa).unwrap();
+    assert!(validate_ogip(&f_fa).is_empty());
+    assert!(f_fa.hdu_by_name("EVENTS").is_ok());
+
+    // 7. extract_lightcurve & extract_spectrum with earth_occultation (je = -1) & Layer1 anodes
+    let mkf_p = dir.path().join("occ.mkf");
+    let tct_p = dir.path().join("occ.tct");
+    let ea_p = dir.path().join("occ_lxp1EA_level1.fits");
+    let t_utc0 = 2.6537e8; // overlaps bad-MKF interval 1
+    let n_secs = 20usize;
+    let times: Vec<f64> = (0..=n_secs).map(|i| t_utc0 + i as f64).collect();
+    // First 10s Earth-occulted (ELV=-15), next 10s on-source (ELV=+30)
+    let elv: Vec<f64> = (0..=n_secs)
+        .map(|i| if i < 10 { -15.0 } else { 30.0 })
+        .collect();
+    write_synthetic_mkf_fits(
+        &mkf_p,
+        &times,
+        &vec![83.0; times.len()],
+        &elv,
+        &vec![100.0; times.len()],
+        &vec![0.0; times.len()],
+        &vec![7000.0; times.len()],
+    );
+    write_synthetic_tct_fits(&tct_p, t_utc0 - 1.0, 1000.0, 40.0);
+    write_synthetic_ea_fits(&ea_p, 1, 1001.0, t_utc0, n_secs, &[120u16; 100]);
+
+    let lc_res = extract_lightcurve(&LightcurveConfig {
+        unit: Some(LaxpcUnit::Lxp10),
+        ea_paths: vec![ea_p.clone()],
+        mkf_paths: vec![mkf_p.clone()],
+        tct_paths: vec![tct_p.clone()],
+        output_path: dir.path().join("occ.lcurv"),
+        filter: EventFilter {
+            anodes: AnodeSelection::Layer1,
+            ..Default::default()
+        },
+        gti_config: GtiConfig {
+            earth_occultation: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(lc_res.exposure_sec >= 8.0 && lc_res.exposure_sec <= 11.0);
+    assert!(lc_res
+        .warnings
+        .iter()
+        .any(|w| w.kind == LaxpcWarningKind::BadMkfInterval));
+
+    let sp_res = extract_spectrum(&SpectrumConfig {
+        unit: Some(LaxpcUnit::Lxp10),
+        ea_paths: vec![ea_p],
+        mkf_paths: vec![mkf_p],
+        tct_paths: vec![tct_p],
+        output_path: dir.path().join("occ.spec"),
+        filter: EventFilter {
+            anodes: AnodeSelection::Layer1,
+            ..Default::default()
+        },
+        gti_config: GtiConfig {
+            earth_occultation: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(sp_res.exposure_sec >= 8.0 && sp_res.exposure_sec <= 11.0);
+}
+
+fn make_synthetic_backfit_bytes(cav: f64) -> Vec<u8> {
+    let mut out = Vec::new();
+    let push_rec = |buf: &mut Vec<u8>, payload: &[u8]| {
+        let len = payload.len() as u32;
+        buf.extend_from_slice(&len.to_le_bytes());
+        buf.extend_from_slice(payload);
+        buf.extend_from_slice(&len.to_le_bytes());
+    };
+    let mut r0 = Vec::with_capacity(32);
+    r0.extend_from_slice(&4i32.to_le_bytes()); // no
+    r0.extend_from_slice(&4i32.to_le_bytes()); // na
+    r0.extend_from_slice(&6i32.to_le_bytes()); // iw
+    r0.extend_from_slice(&36i32.to_le_bytes()); // mbk = (4+2)*(4+2)
+    r0.extend_from_slice(&cav.to_le_bytes());
+    r0.extend_from_slice(&84494.9f64.to_le_bytes());
+    push_rec(&mut out, &r0);
+
+    let mut r1 = Vec::new();
+    for k in [0.0f64, 90.0, 180.0, 360.0] {
+        r1.extend_from_slice(&k.to_le_bytes());
+    }
+    push_rec(&mut out, &r1);
+
+    let mut r2 = Vec::new();
+    for k in [-6.0f64, -2.0, 2.0, 6.0] {
+        r2.extend_from_slice(&k.to_le_bytes());
+    }
+    push_rec(&mut out, &r2);
+
+    let mut r3 = Vec::new();
+    for _ in 0..36 {
+        r3.extend_from_slice(&cav.to_le_bytes());
+    }
+    push_rec(&mut out, &r3);
+    out
+}
+
+#[test]
+fn format_a_gti_intersection_disjoint_fallback_and_nul_minus_2_corr_lcsr() {
+    let dir = tempdir().unwrap();
+    let orb_dir = dir.path().join("01509");
+    let l1_dir = orb_dir.join("lxp1").join("modeEA");
+    let l2_dir = orb_dir.join("lxp2").join("modeEA");
+    std::fs::create_dir_all(&l1_dir).unwrap();
+    std::fs::create_dir_all(&l2_dir).unwrap();
+
+    // Common MKF & TCT covering 30 s
+    let t_utc0 = 189_900_000.0; // day ~102
+    let n_secs = 30usize;
+    let times: Vec<f64> = (0..=n_secs).map(|i| t_utc0 + i as f64).collect();
+    // Lxp1 active at 0..20s (ELV=30), Lxp2 active at 10..30s -> overlap 10..20s
+    write_synthetic_mkf_fits(
+        &orb_dir.join("common.mkf"),
+        &times,
+        &vec![83.0; times.len()],
+        &vec![30.0; times.len()],
+        &vec![100.0; times.len()],
+        &vec![0.0; times.len()],
+        &vec![7000.0; times.len()],
+    );
+    write_synthetic_tct_fits(&orb_dir.join("common.tct"), t_utc0 - 1.0, 1000.0, 60.0);
+    // Unit 1 has events in 0..20s (1000..1020), Unit 2 has events in 10..30s (1010..1030)
+    write_synthetic_ea_fits(
+        &l1_dir.join("obs_lxp1EA_level1.fits"),
+        1,
+        1001.0,
+        t_utc0,
+        20,
+        &[120u16; 100],
+    );
+    write_synthetic_ea_fits(
+        &l2_dir.join("obs_lxp2EA_level1.fits"),
+        2,
+        1011.0,
+        t_utc0 + 10.0,
+        20,
+        &[120u16; 100],
+    );
+
+    // 1. Overlapping GTIs: Format-A GTI must be the intersection (~10 s, NOT ~30 s union!)
+    let caldb = dir.path().join("caldb");
+    std::fs::create_dir_all(&caldb).unwrap();
+    let mut ch10 = String::new();
+    for i in 0..512 {
+        ch10.push_str(&format!(
+            "{:.3} {:.3}\n",
+            i as f64 * 0.2,
+            (i + 1) as f64 * 0.2
+        ));
+    }
+    std::fs::write(caldb.join("lxp10.channel"), &ch10).unwrap();
+    std::fs::write(
+        caldb.join("gaina8.dat"),
+        "90.0 239.1 15.0 470.0 15.0 224.1 15.0 450.0 15.0\n120.0 239.1 15.0 470.0 15.0 224.1 15.0 450.0 15.0\n",
+    )
+    .unwrap();
+    std::fs::write(
+        caldb.join("backfitL1.lxp10jan16"),
+        make_synthetic_backfit_bytes(40.0),
+    )
+    .unwrap();
+    let mut se_pha_txt =
+        String::from("#  Exposure = 1000.0  lxp1  Channels: 0 511  day: 100  rate: 100.0\n");
+    for ch in 0..512 {
+        // Put counts in A1+A2 in low channels (< 100 -> 200 1024-scale) and above
+        se_pha_txt.push_str(&format!("{ch:5}"));
+        for a in 0..10 {
+            let v = if a < 2 && ch < 100 { 0.2 } else { 0.05 };
+            se_pha_txt.push_str(&format!("  {v:10.4E}"));
+        }
+        se_pha_txt.push_str("  0.5000E+00\n");
+    }
+    std::fs::write(caldb.join("backlxp10jan16SE.pha"), &se_pha_txt).unwrap();
+    std::fs::write(caldb.join("backlxp10jan16.pha"), &se_pha_txt).unwrap();
+
+    let res_overlap = run_pipeline(&PipelineConfig {
+        input_dir: Some(dir.path().to_path_buf()),
+        output_dir: dir.path().join("out_overlap"),
+        units: vec![LaxpcUnit::Lxp10, LaxpcUnit::Lxp20],
+        caldb_dir: Some(caldb.clone()),
+        background_model_path: Some(caldb.join("backfit.lxp10jan16")),
+        background_pha_path: Some(caldb.join("backlxp10jan16.pha")),
+        background_method: BackgroundMethod::Layer1LowEnergy2D,
+        filter: EventFilter {
+            single_only: true,
+            ..Default::default()
+        },
+        write_format_a_combined: true,
+        ..Default::default()
+    })
+    .unwrap();
+
+    let fa_path = res_overlap.format_a_event_fits_path.as_ref().unwrap();
+    let f_fa = FitsFile::open(fa_path).unwrap();
+    let gti_hdu = f_fa.hdu_by_name("GTI").unwrap();
+    let gti_exp = gti_hdu.header().get_f64("EXPOSURE").unwrap();
+    assert!(
+        gti_exp > 5.0 && gti_exp < 15.0,
+        "expected intersected Format-A GTI ~10s, got {gti_exp:.2}s"
+    );
+    // Unit 1 must have produced lxp1level2_corr.lcsr with BACKAPP=T and HDUCLAS2=NET
+    let corr_p = res_overlap.unit_results[0]
+        .corr_lightcurve_fits_path
+        .as_ref()
+        .expect("expected corr_lightcurve_fits_path");
+    let f_corr = FitsFile::open(corr_p).unwrap();
+    assert!(validate_ogip(&f_corr).is_empty());
+    let rate_hdr = f_corr.hdu_by_name("RATE").unwrap().header();
+    assert_eq!(rate_hdr.get_bool("BACKAPP"), Some(true));
+    assert_eq!(rate_hdr.get_str("HDUCLAS2"), Some("NET"));
+
+    // 2. Disjoint GTIs: rewrite Lxp2 EA to start at 1025s (after Lxp1 ends at 1021s) -> DisjointFormatAGti warning
+    write_synthetic_ea_fits(
+        &l2_dir.join("obs_lxp2EA_level1.fits"),
+        2,
+        1025.0,
+        t_utc0 + 24.0,
+        10,
+        &[120u16; 100],
+    );
+    let res_disjoint = run_pipeline(&PipelineConfig {
+        input_dir: Some(dir.path().to_path_buf()),
+        output_dir: dir.path().join("out_disjoint"),
+        units: vec![LaxpcUnit::Lxp10, LaxpcUnit::Lxp20],
+        write_format_a_combined: true,
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(res_disjoint
+        .warnings
+        .iter()
+        .any(|w| w.kind == LaxpcWarningKind::DisjointFormatAGti));
+    assert!(res_disjoint.format_a_total_events > 0);
 }

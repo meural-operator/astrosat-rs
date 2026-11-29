@@ -273,6 +273,13 @@ impl AppConfig {
                 ));
             }
         }
+        if let Some(off) = self.bary.clock_offset_s {
+            if !off.is_finite() {
+                return Err(CoreError::InvalidInput(
+                    "bary.clock_offset_s must be finite".into(),
+                ));
+            }
+        }
 
         if let Some(h) = self.timing.harmonics {
             if h == 0 || h > 1024 {
@@ -291,16 +298,12 @@ impl AppConfig {
 
         if let Some(ref host) = self.ui.host {
             if host.trim().is_empty() {
-                return Err(CoreError::InvalidInput(
-                    "ui.host must be non-empty".into(),
-                ));
+                return Err(CoreError::InvalidInput("ui.host must be non-empty".into()));
             }
         }
         if let Some(port) = self.ui.port {
             if port == 0 {
-                return Err(CoreError::InvalidInput(
-                    "ui.port must be >= 1".into(),
-                ));
+                return Err(CoreError::InvalidInput("ui.port must be >= 1".into()));
             }
         }
 
@@ -374,14 +377,10 @@ fn validate_laxpc_energy_range_str(raw: &str) -> Result<()> {
         (parts[0].trim(), parts[1].trim())
     };
     let lo: f64 = elo.parse().map_err(|_| {
-        CoreError::InvalidInput(format!(
-            "invalid lower bound '{elo}' in laxpc.energy_range"
-        ))
+        CoreError::InvalidInput(format!("invalid lower bound '{elo}' in laxpc.energy_range"))
     })?;
     let hi: f64 = ehi.parse().map_err(|_| {
-        CoreError::InvalidInput(format!(
-            "invalid upper bound '{ehi}' in laxpc.energy_range"
-        ))
+        CoreError::InvalidInput(format!("invalid upper bound '{ehi}' in laxpc.energy_range"))
     })?;
     if !lo.is_finite() || !hi.is_finite() || lo < 0.0 || hi <= lo {
         return Err(CoreError::InvalidInput(
@@ -440,6 +439,10 @@ pub struct CztiFileConfig {
     pub gen_resp: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub generate_eventfile: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub write_double_evt: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transients: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image_algo: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -522,6 +525,14 @@ pub struct BaryFileConfig {
     pub ephemeris: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub write_checksums: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assume_utc: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub leapsec_file: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clock_offset_s: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clock_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -631,6 +642,8 @@ pub fn to_canonical_toml(cfg: &AppConfig) -> String {
         push_disp(&mut lines, "mask_weight", c.mask_weight);
         push_disp(&mut lines, "gen_resp", c.gen_resp);
         push_disp(&mut lines, "generate_eventfile", c.generate_eventfile);
+        push_disp(&mut lines, "write_double_evt", c.write_double_evt);
+        push_disp(&mut lines, "transients", c.transients);
         push_str(&mut lines, "image_algo", &c.image_algo);
         push_disp(&mut lines, "oversampling", c.oversampling);
         if let Some(ref qs) = c.quads {
@@ -713,7 +726,11 @@ pub fn to_canonical_toml(cfg: &AppConfig) -> String {
         );
         push_path(&mut lines, "user_gti_file", &l.user_gti_file);
         push_disp(&mut lines, "user_gti_only", l.user_gti_only);
-        push_path(&mut lines, "background_model_path", &l.background_model_path);
+        push_path(
+            &mut lines,
+            "background_model_path",
+            &l.background_model_path,
+        );
         push_path(&mut lines, "background_pha_path", &l.background_pha_path);
         push_disp(
             &mut lines,
@@ -739,6 +756,14 @@ pub fn to_canonical_toml(cfg: &AppConfig) -> String {
         push_str(&mut lines, "frame", &b.frame);
         push_str(&mut lines, "ephemeris", &b.ephemeris);
         push_disp(&mut lines, "write_checksums", b.write_checksums);
+        push_disp(&mut lines, "assume_utc", b.assume_utc);
+        push_path(&mut lines, "leapsec_file", &b.leapsec_file);
+        push_disp(
+            &mut lines,
+            "clock_offset_s",
+            b.clock_offset_s.filter(|x| x.is_finite()),
+        );
+        push_path(&mut lines, "clock_file", &b.clock_file);
         if !lines.is_empty() {
             push_header(&mut out, "bary");
             for line in lines {
@@ -1064,10 +1089,7 @@ fn parse_toml_value(s: &str) -> Result<Value> {
     if s.starts_with('"') {
         return Ok(Value::String(parse_toml_basic_string(s)?));
     }
-    if s.starts_with('\'')
-        && s.ends_with('\'')
-        && s.len() >= 2
-        && !s[1..s.len() - 1].contains('\'')
+    if s.starts_with('\'') && s.ends_with('\'') && s.len() >= 2 && !s[1..s.len() - 1].contains('\'')
     {
         return Ok(Value::String(s[1..s.len() - 1].to_string()));
     }
@@ -1223,7 +1245,10 @@ background_model_path = "C:\\data\\backfit.lxp10"
         assert_eq!(cfg.threads, Some(4));
         assert_eq!(cfg.timing.nbins, Some(1024));
         assert!((cfg.timing.fddot.unwrap() - 1.5e-20).abs() < 1e-30);
-        assert_eq!(cfg.czti.output_prefix.as_deref(), Some("crab\n\"q0\"\t\\ok\r"));
+        assert_eq!(
+            cfg.czti.output_prefix.as_deref(),
+            Some("crab\n\"q0\"\t\\ok\r")
+        );
         assert_eq!(cfg.czti.quads.as_deref(), Some(&[0, 1, 2, 3][..]));
         assert_eq!(cfg.czti.oversampling, Some(32));
         assert_eq!(cfg.czti.mask_weight, Some(true));

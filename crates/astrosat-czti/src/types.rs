@@ -28,6 +28,9 @@ pub const MASK_HEIGHT_MM: f64 = 478.0;
 pub const XLDET_MM: f64 = 39.0;
 /// CZTI maximum field of view half-angle in degrees for mask-weighted spectroscopy/LC.
 pub const MAX_FOV_DEG: f64 = 5.8;
+/// Geometric collimator zero-weight cutoff half-angle in degrees
+/// (`atan(XLDET_MM / MASK_HEIGHT_MM) + max_module_shift ≈ 4.89 deg`).
+pub const COLLIMATOR_CUTOFF_DEG: f64 = 4.89;
 /// Reference epoch for CZTI secular gain drift correction (AstroSat seconds).
 pub const GAIN_DRIFT_EPOCH_SEC: f64 = 181_094_400.0;
 /// CZTI onboard clock frequency for fractional ticks (50 kHz => 20 us per tick).
@@ -43,9 +46,10 @@ pub mod pix_flag {
 }
 
 /// GTI selection mode for `datasel`, `pixclean`, `dpigen`, `image`, and `bindata`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GtiType {
     /// Separate GTI per quadrant (`Q0_GTI..Q3_GTI`).
+    #[default]
     Quad,
     /// Common GTI shared across all quadrants (`GTI`).
     Common,
@@ -76,9 +80,10 @@ impl GtiType {
 }
 
 /// Stage 2 event selection & noise cleaning algorithm.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EventSelectionAlgo {
     /// Classic pipeline (`datasel` -> `pixclean` -> `evtencor` -> `evtclean`).
+    #[default]
     Default,
     /// Generalized v3.0 noise cleaning (`noisypixclean` -> `datasel` -> `superbunchclean` ->
     /// `heavybunchclean` -> `flickpixclean` -> `eventsep` -> `evtencor` -> `evtclean`).
@@ -214,7 +219,9 @@ impl QuadEvents {
 
     #[inline]
     pub fn has_energy(&self) -> bool {
-        self.pi.len() == self.time.len() && self.energy.len() == self.time.len() && !self.time.is_empty()
+        self.pi.len() == self.time.len()
+            && self.energy.len() == self.time.len()
+            && !self.time.is_empty()
     }
 
     /// Filter events by a boolean keep mask, returning a compact `QuadEvents`.
@@ -234,9 +241,20 @@ impl QuadEvents {
             dety: Vec::with_capacity(n_keep),
             veto: Vec::with_capacity(n_keep),
             alpha: Vec::with_capacity(n_keep),
-            pi: if has_e { Vec::with_capacity(n_keep) } else { Vec::new() },
-            energy: if has_e { Vec::with_capacity(n_keep) } else { Vec::new() },
-            open_fraction: self.open_fraction.as_ref().map(|_| Vec::with_capacity(n_keep)),
+            pi: if has_e {
+                Vec::with_capacity(n_keep)
+            } else {
+                Vec::new()
+            },
+            energy: if has_e {
+                Vec::with_capacity(n_keep)
+            } else {
+                Vec::new()
+            },
+            open_fraction: self
+                .open_fraction
+                .as_ref()
+                .map(|_| Vec::with_capacity(n_keep)),
             weight: self.weight.as_ref().map(|_| Vec::with_capacity(n_keep)),
             tstart: self.tstart,
             tstop: self.tstop,

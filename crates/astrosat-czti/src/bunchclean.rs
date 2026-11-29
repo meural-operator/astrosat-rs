@@ -176,11 +176,7 @@ pub fn apply_gti_to_livetime(
     let nrows = gti_intervals.len();
     #[allow(clippy::needless_range_loop)]
     for i in 0..=nrows {
-        let btstop = if i < nrows {
-            gti_intervals[i].0
-        } else {
-            tstop
-        };
+        let btstop = if i < nrows { gti_intervals[i].0 } else { tstop };
 
         let btstartbin = ((btstart - tstart) / binsize).floor() as isize;
         let btstopbin = ((btstop - tstart) / binsize).floor() as isize;
@@ -248,7 +244,11 @@ pub fn bunchclean_quad(
 
     let (gti_first, gti_last, allquad_exp_time) = if !gti_intervals.is_empty() {
         let exp: f64 = gti_intervals.iter().map(|&(a, b)| (b - a).max(0.0)).sum();
-        (gti_intervals[0].0, gti_intervals[gti_intervals.len() - 1].1, exp.max(1e-9))
+        (
+            gti_intervals[0].0,
+            gti_intervals[gti_intervals.len() - 1].1,
+            exp.max(1e-9),
+        )
     } else {
         let a = events.time[0];
         let b = events.time[nrows - 1];
@@ -260,8 +260,16 @@ pub fn bunchclean_quad(
     } else {
         1.0
     };
-    let tstarti = if gti_first.is_finite() { gti_first as i64 } else { 0 };
-    let tstopi = if gti_last.is_finite() { gti_last as i64 } else { tstarti };
+    let tstarti = if gti_first.is_finite() {
+        gti_first as i64
+    } else {
+        0
+    };
+    let tstopi = if gti_last.is_finite() {
+        gti_last as i64
+    } else {
+        tstarti
+    };
     const MAX_LV_BINS: usize = 10_000_000;
     let raw_bins = (((tstopi.saturating_sub(tstarti).max(0)) as f64) / lv_binsize) + 1.0;
     let num_timebins = if raw_bins.is_finite() && raw_bins >= 1.0 {
@@ -315,7 +323,9 @@ pub fn bunchclean_quad(
                     if nbunch_evt == 3 {
                         detected_bunches.time.push(events.time[i]);
                         detected_bunches.row_num.push((i - 1) as i32);
-                        detected_bunches.time_dfs.push(bunch_time_dfs.min(255) as u8);
+                        detected_bunches
+                            .time_dfs
+                            .push(bunch_time_dfs.min(255) as u8);
                         detected_bunches.detid_fevt.push(events.detid[i - 1]);
                         detected_bunches.pixid_fevt.push(events.pixid[i - 1]);
                         detected_bunches.detid_sevt.push(events.detid[i]);

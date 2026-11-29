@@ -25,7 +25,7 @@ use crate::pha2energy::{EboundsTable, QuadGainOffset};
 use crate::types::{
     detid_pixid_to_detxy, BadpixTable, BunchTable, FrameHeaderTable, GtiType, QuadAspect,
     QuadEvents, QuadLivetime, SsmDataTable, TempTable, VetoSpectrumTable, CZTSPEC_SIZE, FULL_DIM,
-    NUM_DET_PER_QUAD, NUM_QUADS, PI_CHANNELS, PIXELS_PER_QUAD, QUAD_DIM, VETOSPEC_SIZE,
+    NUM_DET_PER_QUAD, NUM_QUADS, PIXELS_PER_QUAD, PI_CHANNELS, QUAD_DIM, VETOSPEC_SIZE,
 };
 
 /// Metadata copied from Level-1 FITS primary/event headers into Level-2 products.
@@ -42,6 +42,11 @@ pub struct CztiObsMeta {
     pub date_obs: Option<String>,
     pub date_end: Option<String>,
     pub caldb_ver: String,
+    pub ncompat: Option<i32>,
+    pub obs_mode: Option<String>,
+    pub time_obs: Option<String>,
+    pub time_end: Option<String>,
+    pub timedel: Option<f64>,
 }
 
 impl Default for CztiObsMeta {
@@ -58,6 +63,11 @@ impl Default for CztiObsMeta {
             date_obs: None,
             date_end: None,
             caldb_ver: "astrosat-rs".to_string(),
+            ncompat: None,
+            obs_mode: None,
+            time_obs: None,
+            time_end: None,
+            timedel: None,
         }
     }
 }
@@ -74,6 +84,7 @@ impl CztiObsMeta {
                 .filter(|s| !s.is_empty())
         };
         let get_f = |k: &str| h0.get_f64(k).or_else(|| h1.and_then(|h| h.get_f64(k)));
+        let get_i = |k: &str| h0.get_i64(k).or_else(|| h1.and_then(|h| h.get_i64(k)));
 
         Ok(Self {
             obs_id: get_s("OBS_ID"),
@@ -87,6 +98,11 @@ impl CztiObsMeta {
             date_obs: get_s("DATE-OBS"),
             date_end: get_s("DATE-END"),
             caldb_ver: get_s("CALDBVER").unwrap_or_else(|| "astrosat-rs".to_string()),
+            ncompat: get_i("NCOMPAT").and_then(|v| i32::try_from(v).ok()),
+            obs_mode: get_s("OBS_MODE"),
+            time_obs: get_s("TIME-OBS"),
+            time_end: get_s("TIME-END"),
+            timedel: get_f("TIMEDEL"),
         })
     }
 
@@ -166,7 +182,10 @@ impl CztiCaldb {
         let entry = self
             .index
             .query_best("ASTROSAT", "CZTI", detnam, codename, Some(tstart), None)
-            .or_else(|| self.index.query_best("ASTROSAT", "CZTI", None, codename, Some(tstart), None))
+            .or_else(|| {
+                self.index
+                    .query_best("ASTROSAT", "CZTI", None, codename, Some(tstart), None)
+            })
             .ok_or_else(|| CztiError::CaldbLookup {
                 codename: codename.to_string(),
                 detnam: detnam.unwrap_or("-").to_string(),
@@ -378,9 +397,7 @@ fn read_int_col_elem_i16(
 
 pub fn read_ebounds_fits(path: impl AsRef<Path>) -> Result<EboundsTable> {
     let fits = FitsFile::open(path)?;
-    let hdu = fits
-        .hdu_by_name("EBOUNDS")
-        .or_else(|_| fits.hdu(1))?;
+    let hdu = fits.hdu_by_name("EBOUNDS").or_else(|_| fits.hdu(1))?;
     let bt = hdu.as_bintable()?;
     let ch = bt.read_col_i16("CHANNEL")?;
     let e_min = bt.read_col_f32("E_MIN")?;
@@ -613,11 +630,12 @@ pub fn read_mask_oversampled_fits(path: impl AsRef<Path>, quad_id: usize) -> Res
     Ok(out)
 }
 
-pub fn read_shadowlib_fits(path: impl AsRef<Path>, quad_id: usize) -> Result<(usize, Vec<Vec<f32>>)> {
+pub fn read_shadowlib_fits(
+    path: impl AsRef<Path>,
+    quad_id: usize,
+) -> Result<(usize, Vec<Vec<f32>>)> {
     let fits = open_fits_maybe_gz(path)?;
-    let hdu = fits
-        .hdu_by_name("ShadowLibrary")
-        .or_else(|_| fits.hdu(1))?;
+    let hdu = fits.hdu_by_name("ShadowLibrary").or_else(|_| fits.hdu(1))?;
     let bt = hdu.as_bintable()?;
     let nrows = bt.nrows();
     let grid_dim = (nrows as f64).sqrt().round() as usize;
@@ -634,9 +652,7 @@ pub fn read_shadowlib_all_fits(
     path: impl AsRef<Path>,
 ) -> Result<(usize, [Vec<Vec<f32>>; NUM_QUADS])> {
     let fits = open_fits_maybe_gz(path)?;
-    let hdu = fits
-        .hdu_by_name("ShadowLibrary")
-        .or_else(|_| fits.hdu(1))?;
+    let hdu = fits.hdu_by_name("ShadowLibrary").or_else(|_| fits.hdu(1))?;
     let bt = hdu.as_bintable()?;
     let nrows = bt.nrows();
     let grid_dim = (nrows as f64).sqrt().round() as usize;
@@ -915,6 +931,115 @@ pub struct EventFileWriteOpts {
     pub pixel_exposure: Option<[Vec<f64>; NUM_QUADS]>,
 }
 
+fn split_iso_date_time(
+    date_opt: Option<&str>,
+    time_opt: Option<&str>,
+    fallback_t: f64,
+) -> (String, String) {
+    let t_clean = if fallback_t.is_finite() && fallback_t >= 0.0 {
+        fallback_t
+    } else {
+        0.0
+    };
+    let synth = astrosat_core::mjd_offset_to_iso8601(55197, 0.0, t_clean);
+    let (synth_date, synth_time) = synth
+        .split_once('T')
+        .unwrap_or(("2010-01-01", "00:00:00.000"));
+    let clean_time = time_opt.map(str::trim).filter(|s| !s.is_empty());
+
+    match date_opt.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(d) => {
+            if let Some((dp, tp)) = d.split_once('T') {
+                let date_part = dp.trim();
+                let time_part = clean_time.unwrap_or_else(|| tp.trim());
+                (
+                    if date_part.is_empty() {
+                        synth_date.to_string()
+                    } else {
+                        date_part.to_string()
+                    },
+                    if time_part.is_empty() {
+                        synth_time.to_string()
+                    } else {
+                        time_part.to_string()
+                    },
+                )
+            } else {
+                (d.to_string(), clean_time.unwrap_or(synth_time).to_string())
+            }
+        }
+        None => (
+            synth_date.to_string(),
+            clean_time.unwrap_or(synth_time).to_string(),
+        ),
+    }
+}
+
+fn apply_legacy_l2_keywords(
+    hdr: &mut astrosat_fits::Header,
+    meta: &CztiObsMeta,
+    tstart: f64,
+    tstop: f64,
+    date_created: &str,
+    filename: &str,
+) {
+    let obs_id = meta
+        .obs_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("UNKNOWN");
+    let object = meta
+        .object
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("UNKNOWN");
+    let ra_pnt = meta
+        .ra_pnt
+        .or(meta.ra_obj)
+        .filter(|v| v.is_finite())
+        .unwrap_or(0.0);
+    let dec_pnt = meta
+        .dec_pnt
+        .or(meta.dec_obj)
+        .filter(|v| v.is_finite())
+        .unwrap_or(0.0);
+    let obs_mode = meta
+        .obs_mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("POINTING");
+    let (date_obs, time_obs) =
+        split_iso_date_time(meta.date_obs.as_deref(), meta.time_obs.as_deref(), tstart);
+    let (date_end, time_end) =
+        split_iso_date_time(meta.date_end.as_deref(), meta.time_end.as_deref(), tstop);
+    let timedel = meta
+        .timedel
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(1.0 / crate::types::CZT_TICK_HZ);
+    let telapse = if tstart.is_finite() && tstop.is_finite() {
+        (tstop - tstart).max(0.0)
+    } else {
+        0.0
+    };
+
+    hdr.set_str("OBJECT", object, "name of observed object");
+    hdr.set_str("OBS_ID", obs_id, "observation identifier");
+    hdr.set_f64("RA_PNT", ra_pnt, "[deg] Nominal pointing RA");
+    hdr.set_f64("DEC_PNT", dec_pnt, "[deg] Nominal pointing DEC");
+    hdr.set_str("OBS_MODE", obs_mode, "Observation mode");
+    hdr.set_str("DATE-OBS", &date_obs, "start date of observation");
+    hdr.set_str("TIME-OBS", &time_obs, "start time of observation");
+    hdr.set_str("DATE-END", &date_end, "end date of observation");
+    hdr.set_str("TIME-END", &time_end, "end time of observation");
+    hdr.set_f64("TIMEDEL", timedel, "[s] Time resolution");
+    hdr.set_f64("TELAPSE", telapse, "[s] Elapsed time (TSTOP - TSTART)");
+    hdr.set_str("DATE", date_created, "FITS file creation date (UTC)");
+    hdr.set_str("FILENAME", filename, "Name of this file");
+}
+
 /// Write a complete multi-HDU CZTI Level-2 event FITS file (`Primary`, `Q0..Q3`, `VETOSPECTRUM`,
 /// `SSM Data`, `TEMP`, `GTI`, `Q0_GTI..Q3_GTI`, and optional `EXPOSURE`).
 #[allow(clippy::too_many_arguments)]
@@ -929,10 +1054,31 @@ pub fn write_l2_event_file(
     opts: &EventFileWriteOpts,
 ) -> Result<()> {
     let mut hdus: Vec<Hdu> = Vec::with_capacity(16);
+    let effective_ncompat = opts.ncompat.or(meta.ncompat);
+    let unix_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    let date_iso = astrosat_core::mjd_offset_to_iso8601(40587, 0.0, unix_secs);
+    let date_created = date_iso.get(..19).unwrap_or(&date_iso).to_string();
+    let filename = path
+        .as_ref()
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "czti_level2.evt".to_string());
 
     let mut primary = Hdu::empty_primary();
     let total_exp = quads.iter().map(|q| q.exposure).fold(0.0f64, f64::max);
     apply_ogip_meta(&mut primary.header, &meta.to_ogip(None, total_exp));
+    apply_legacy_l2_keywords(
+        &mut primary.header,
+        meta,
+        meta.tstart,
+        meta.tstop,
+        &date_created,
+        &filename,
+    );
     primary
         .header
         .set_str("MISSION", "ASTROSAT", "Name of mission/satellite");
@@ -944,10 +1090,12 @@ pub fn write_l2_event_file(
             .header
             .set_str("GTITYPE", gt.as_fits_str(), "GTI selection mode");
     }
-    if let Some(nc) = opts.ncompat {
-        primary
-            .header
-            .set_i64("NCOMPAT", nc as i64, "Generalized noise clean compatibility");
+    if let Some(nc) = effective_ncompat {
+        primary.header.set_i64(
+            "NCOMPAT",
+            nc as i64,
+            "Generalized noise clean compatibility",
+        );
     }
     if opts.gaincor_applied {
         primary
@@ -977,19 +1125,25 @@ pub fn write_l2_event_file(
             .add_u8("alpha", Some("count"), ev.alpha.clone());
 
         if ev.pi.len() == ev.len() && ev.energy.len() == ev.len() {
-            b = b
-                .add_i16("PI", None, ev.pi.clone())
-                .add_f32("ENERGY", Some("keV"), ev.energy.clone());
+            b = b.add_i16("PI", None, ev.pi.clone()).add_f32(
+                "ENERGY",
+                Some("keV"),
+                ev.energy.clone(),
+            );
         }
         if let (Some(of), Some(wt)) = (&ev.open_fraction, &ev.weight) {
             if of.len() == ev.len() && wt.len() == ev.len() {
-                b = b
-                    .add_f32("OPEN_FRACTION", None, of.clone())
-                    .add_f32("WEIGHT", None, wt.clone());
+                b = b.add_f32("OPEN_FRACTION", None, of.clone()).add_f32(
+                    "WEIGHT",
+                    None,
+                    wt.clone(),
+                );
             }
         }
 
-        let mut hdu = b.header_i64("QUADID", q as i64, "Quadrant Number").build()?;
+        let mut hdu = b
+            .header_i64("QUADID", q as i64, "Quadrant Number")
+            .build()?;
         let mut qmeta = meta.to_ogip(Some(format!("QUADRANT{q}")), ev.exposure);
         if ev.tstart > 0.0 {
             qmeta.tstart = ev.tstart;
@@ -998,14 +1152,24 @@ pub fn write_l2_event_file(
             qmeta.tstop = ev.tstop;
         }
         apply_ogip_meta(&mut hdu.header, &qmeta);
+        apply_legacy_l2_keywords(
+            &mut hdu.header,
+            meta,
+            qmeta.tstart,
+            qmeta.tstop,
+            &date_created,
+            &filename,
+        );
         if let Some(gt) = opts.gti_type {
             hdu.header.set_str("GTITYPE", gt.as_fits_str(), "GTI type");
         }
-        if let Some(nc) = opts.ncompat {
-            hdu.header.set_i64("NCOMPAT", nc as i64, "Noise clean compat");
+        if let Some(nc) = effective_ncompat {
+            hdu.header
+                .set_i64("NCOMPAT", nc as i64, "Noise clean compat");
         }
         if opts.gaincor_applied {
-            hdu.header.set_str("GAINCOR", "YES", "Gain correction applied");
+            hdu.header
+                .set_str("GAINCOR", "YES", "Gain correction applied");
         }
         hdus.push(hdu);
     }
@@ -1095,8 +1259,10 @@ pub fn write_l2_event_file(
             .add_f64("EXPOSURE_Q2", None, pexp[2].to_vec())
             .add_f64("EXPOSURE_Q3", None, pexp[3].to_vec())
             .build()?;
-        if let Some(nc) = opts.ncompat {
-            exp_hdu.header.set_i64("NCOMPAT", nc as i64, "Noise clean compat");
+        if let Some(nc) = effective_ncompat {
+            exp_hdu
+                .header
+                .set_i64("NCOMPAT", nc as i64, "Noise clean compat");
         }
         hdus.push(exp_hdu);
     }
@@ -1328,7 +1494,12 @@ pub fn write_gti_file(
         let starts: Vec<f64> = ivs.iter().map(|&(a, _)| a).collect();
         let stops: Vec<f64> = ivs.iter().map(|&(_, b)| b).collect();
         let exp: f64 = ivs.iter().map(|&(a, b)| (b - a).max(0.0)).sum();
-        hdus.push(build_gti_hdu(name, &starts, &stops, &meta.to_ogip(None, exp))?);
+        hdus.push(build_gti_hdu(
+            name,
+            &starts,
+            &stops,
+            &meta.to_ogip(None, exp),
+        )?);
         Ok(())
     };
     add(&mut hdus, "GTI", &gtis.common)?;
@@ -1346,7 +1517,10 @@ pub fn write_aspect_file(
     aspect: &QuadAspect,
 ) -> Result<()> {
     let mut primary = Hdu::empty_primary();
-    apply_ogip_meta(&mut primary.header, &meta.to_ogip(Some(format!("QUADRANT{}", aspect.quad_id)), 0.0));
+    apply_ogip_meta(
+        &mut primary.header,
+        &meta.to_ogip(Some(format!("QUADRANT{}", aspect.quad_id)), 0.0),
+    );
 
     let mut hdu = BinTableBuilder::new("ASPECT")
         .add_f64("TIME", Some("s"), aspect.time.clone())
@@ -1363,7 +1537,10 @@ pub fn write_aspect_file(
         .header_f64("TWIST", aspect.twist_deg, "[deg] Average pointing TWIST")
         .header_str("HDUCLASS", "OGIP", "OGIP standard")
         .build()?;
-    apply_ogip_meta(&mut hdu.header, &meta.to_ogip(Some(format!("QUADRANT{}", aspect.quad_id)), 0.0));
+    apply_ogip_meta(
+        &mut hdu.header,
+        &meta.to_ogip(Some(format!("QUADRANT{}", aspect.quad_id)), 0.0),
+    );
 
     write_fits(path, &mut [primary, hdu], true)?;
     Ok(())
@@ -1434,9 +1611,13 @@ pub fn write_dph_file(
 
     for (q, qimg) in quad_dph.iter().enumerate() {
         let flat: Vec<i32> = qimg.iter().flat_map(|r| r.iter().copied()).collect();
-        let mut hdu = ImageBuilder::from_i32(Some(&format!("Q{q}")), vec![QUAD_DIM, QUAD_DIM], &flat)?
-            .build_extension();
-        apply_ogip_meta(&mut hdu.header, &meta.to_ogip(Some(format!("QUADRANT{q}")), 0.0));
+        let mut hdu =
+            ImageBuilder::from_i32(Some(&format!("Q{q}")), vec![QUAD_DIM, QUAD_DIM], &flat)?
+                .build_extension();
+        apply_ogip_meta(
+            &mut hdu.header,
+            &meta.to_ogip(Some(format!("QUADRANT{q}")), 0.0),
+        );
         hdus.push(hdu);
     }
     let flat_full: Vec<i32> = full_dph.iter().flat_map(|r| r.iter().copied()).collect();
@@ -1468,9 +1649,13 @@ pub fn write_dpi_file(
 
     for (q, qimg) in quad_dpi.iter().enumerate() {
         let flat: Vec<f32> = qimg.iter().flat_map(|r| r.iter().copied()).collect();
-        let mut hdu = ImageBuilder::from_f32(Some(&format!("Q{q}")), vec![QUAD_DIM, QUAD_DIM], &flat)?
-            .build_extension();
-        apply_ogip_meta(&mut hdu.header, &meta.to_ogip(Some(format!("QUADRANT{q}")), 0.0));
+        let mut hdu =
+            ImageBuilder::from_f32(Some(&format!("Q{q}")), vec![QUAD_DIM, QUAD_DIM], &flat)?
+                .build_extension();
+        apply_ogip_meta(
+            &mut hdu.header,
+            &meta.to_ogip(Some(format!("QUADRANT{q}")), 0.0),
+        );
         hdus.push(hdu);
     }
     let flat_full: Vec<f32> = full_dpi.iter().flat_map(|r| r.iter().copied()).collect();
@@ -1542,7 +1727,9 @@ pub fn write_spectrum_file(
 
     let mut primary = Hdu::empty_primary();
     apply_ogip_meta(&mut primary.header, &ogip);
-    primary.header.set_str("CONTENT", "SPECTRUM", "File content");
+    primary
+        .header
+        .set_str("CONTENT", "SPECTRUM", "File content");
 
     let mut hdu = BinTableBuilder::new("SPECTRUM")
         .add_i32("CHANNEL", None, spec.channel.clone())
@@ -1569,9 +1756,17 @@ pub fn write_spectrum_file(
         .header_bool("POISSERR", false, "Error in STAT_ERR column")
         .header_f64("THETAX", spec.thetax_deg, "[deg] Camera coordinate X")
         .header_f64("THETAY", spec.thetay_deg, "[deg] Camera coordinate Y")
-        .header_i64("MASKWT", if spec.mask_weighted { 1 } else { 0 }, "Mask weighted")
+        .header_i64(
+            "MASKWT",
+            if spec.mask_weighted { 1 } else { 0 },
+            "Mask weighted",
+        )
         .header_i64("PIXTHRES", spec.badpix_threshold as i64, "Badpix threshold")
-        .header_i64("QUADID", spec.quad_id.map(|q| q as i64).unwrap_or(-1), "Quadrant ID")
+        .header_i64(
+            "QUADID",
+            spec.quad_id.map(|q| q as i64).unwrap_or(-1),
+            "Quadrant ID",
+        )
         .header_str("GTITYPE", spec.gti_type.as_fits_str(), "GTI type")
         .build()?;
     apply_ogip_meta(&mut hdu.header, &ogip);
@@ -1707,7 +1902,9 @@ pub fn read_temp_extension(path: impl AsRef<Path>) -> Result<TempTable> {
     let hdu = fits.hdu_by_name("TEMP")?;
     let bt = hdu.as_bintable()?;
     let time = bt.read_col_f64("TIME")?;
-    let cztseccnt = bt.read_col_f64("CZTSECCNT").unwrap_or_else(|_| vec![0.0; time.len()]);
+    let cztseccnt = bt
+        .read_col_f64("CZTSECCNT")
+        .unwrap_or_else(|_| vec![0.0; time.len()]);
     let quad_flag = bt.read_col_u8("QUAD_FLAG")?;
     let (rep, flat) = bt.read_vec_f32("TEMPERATURE")?;
     let mut temperature = Vec::with_capacity(time.len());
@@ -1830,17 +2027,13 @@ pub fn read_spectrum_file(path: impl AsRef<Path>) -> Result<(CztiObsMeta, CztiSp
     let bt = hdu.as_bintable()?;
     let channel = bt.read_col_i32("CHANNEL")?;
     let n = channel.len();
-    let counts = bt
-        .read_col_f32("COUNTS")
-        .or_else(|_| {
-            bt.read_col_f32("RATE").map(|r| {
-                let exp = hdr.get_f64("EXPOSURE").unwrap_or(1.0) as f32;
-                r.into_iter().map(|v| v * exp).collect()
-            })
-        })?;
-    let stat_err = bt
-        .read_col_f32("STAT_ERR")
-        .unwrap_or_else(|_| vec![0.0; n]);
+    let counts = bt.read_col_f32("COUNTS").or_else(|_| {
+        bt.read_col_f32("RATE").map(|r| {
+            let exp = hdr.get_f64("EXPOSURE").unwrap_or(1.0) as f32;
+            r.into_iter().map(|v| v * exp).collect()
+        })
+    })?;
+    let stat_err = bt.read_col_f32("STAT_ERR").unwrap_or_else(|_| vec![0.0; n]);
     let sys_err = bt.read_col_f32("SYS_ERR").unwrap_or_else(|_| vec![0.0; n]);
     let quality = bt.read_col_i16("QUALITY").unwrap_or_else(|_| vec![0; n]);
     let grouping = bt.read_col_i16("GROUPING").unwrap_or_else(|_| vec![1; n]);
@@ -1856,11 +2049,7 @@ pub fn read_spectrum_file(path: impl AsRef<Path>) -> Result<(CztiObsMeta, CztiSp
         .get_str("GTITYPE")
         .and_then(GtiType::parse)
         .unwrap_or(GtiType::Quad);
-    let respfile = hdr
-        .get_str("RESPFILE")
-        .unwrap_or("NONE")
-        .trim()
-        .to_string();
+    let respfile = hdr.get_str("RESPFILE").unwrap_or("NONE").trim().to_string();
     let tstart = hdr.get_f64("TSTART").unwrap_or(meta.tstart);
     let tstop = hdr.get_f64("TSTOP").unwrap_or(meta.tstop);
     let quad_id = hdr.get_i64("QUADID").and_then(|v| u8::try_from(v).ok());
@@ -1900,7 +2089,10 @@ pub fn read_response_file(path: impl AsRef<Path>) -> Result<(CztiObsMeta, CztiRe
     let energ_lo = mbt.read_col_f32("ENERG_LO")?;
     let energ_hi = mbt.read_col_f32("ENERG_HI")?;
     let n_ebins = energ_lo.len();
-    let raw_detchans = mhdu.header().get_i64("DETCHANS").unwrap_or(PI_CHANNELS as i64);
+    let raw_detchans = mhdu
+        .header()
+        .get_i64("DETCHANS")
+        .unwrap_or(PI_CHANNELS as i64);
     if raw_detchans <= 0 {
         return Err(CztiError::InvalidConfig(format!(
             "Invalid DETCHANS={raw_detchans} in response file"
@@ -1948,18 +2140,22 @@ pub fn read_response_file(path: impl AsRef<Path>) -> Result<(CztiObsMeta, CztiRe
         }
     }
 
-    let (ebounds_channel, ebounds_emin, ebounds_emax) = if let Ok(ehdu) = fits.hdu_by_name("EBOUNDS") {
-        let ebt = ehdu.as_bintable()?;
-        (
-            ebt.read_col_i16("CHANNEL")?,
-            ebt.read_col_f32("E_MIN")?,
-            ebt.read_col_f32("E_MAX")?,
-        )
-    } else {
-        let eb = EboundsTable::default();
-        (eb.channel, eb.e_min, eb.e_max)
-    };
-    let quad_id = mhdu.header().get_i64("QUADID").and_then(|v| u8::try_from(v).ok());
+    let (ebounds_channel, ebounds_emin, ebounds_emax) =
+        if let Ok(ehdu) = fits.hdu_by_name("EBOUNDS") {
+            let ebt = ehdu.as_bintable()?;
+            (
+                ebt.read_col_i16("CHANNEL")?,
+                ebt.read_col_f32("E_MIN")?,
+                ebt.read_col_f32("E_MAX")?,
+            )
+        } else {
+            let eb = EboundsTable::default();
+            (eb.channel, eb.e_min, eb.e_max)
+        };
+    let quad_id = mhdu
+        .header()
+        .get_i64("QUADID")
+        .and_then(|v| u8::try_from(v).ok());
 
     Ok((
         meta,

@@ -539,7 +539,8 @@ pub fn heavybunchclean_quad_with_exposure(
                         if xm >= detx_min && xm <= detx_max && ym >= dety_min && ym <= dety_max {
                             let dpix_m =
                                 (events.detid[m] as usize) * 256 + (events.pixid[m] as usize);
-                            let lld_m = 5.0 + 0.5 * (lld_pi.get(dpix_m).copied().unwrap_or(0) as f32);
+                            let lld_m =
+                                5.0 + 0.5 * (lld_pi.get(dpix_m).copied().unwrap_or(0) as f32);
                             if events.energy[m] < lld_m + cfg.module_lld_threshold_kev {
                                 keep[k] = false;
                                 keep[m] = false;
@@ -637,9 +638,7 @@ pub fn flickpixclean_quad_with_gti(
     let c_pe = PIXELS_PER_QUAD.min(in_pixel_exposure.len());
     pix_exp[..c_pe].copy_from_slice(&in_pixel_exposure[..c_pe]);
 
-    if events.len() < 10
-        || !cfg.flicker_time_bin_sec.is_finite()
-        || cfg.flicker_time_bin_sec <= 0.0
+    if events.len() < 10 || !cfg.flicker_time_bin_sec.is_finite() || cfg.flicker_time_bin_sec <= 0.0
     {
         return FlickPixCleanResult {
             events: events.clone(),
@@ -891,7 +890,10 @@ pub fn flickpixclean_quad_with_gti(
 pub fn eventsep_quad(events: &QuadEvents, double_time_sec: f64) -> (QuadEvents, QuadEvents) {
     let n = events.len();
     if n == 0 {
-        return (QuadEvents::new(events.quad_id), QuadEvents::new(events.quad_id));
+        return (
+            QuadEvents::new(events.quad_id),
+            QuadEvents::new(events.quad_id),
+        );
     }
     // 0 = rejected (3+ event residual burst), 1 = single, 2 = double
     let mut evt_class = vec![1u8; n];
@@ -924,4 +926,58 @@ pub fn eventsep_quad(events: &QuadEvents, double_time_sec: f64) -> (QuadEvents, 
         events.filter_by_mask(&is_single),
         events.filter_by_mask(&is_double),
     )
+}
+
+/// Output of the full Generalized v3.0 noise-cleaning sequence (`noisypixclean -> datasel ->
+/// superbunchclean -> heavybunchclean -> flickpixclean -> eventsep`).
+#[derive(Debug, Clone)]
+pub struct GeneralizedCleanResult {
+    pub single_events: QuadEvents,
+    pub double_events: QuadEvents,
+    pub livetime: QuadLivetime,
+    pub badpix_flags: Vec<u8>,
+    pub pixel_exposure: Vec<f64>,
+    pub bti_intervals: Vec<(f64, f64)>,
+}
+
+/// Canonical Generalized v3.0 per-quadrant cleaning sequence:
+/// `noisypixclean` -> (`datasel` when `gti` is `Some`) -> `superbunchclean` ->
+/// `heavybunchclean` -> `flickpixclean` -> `eventsep` (+ BTI exposure update).
+#[allow(clippy::too_many_arguments)]
+pub fn generalized_clean_quad(
+    events: &QuadEvents,
+    bunches: &BunchTable,
+    in_livetime: &QuadLivetime,
+    gti: Option<&[(f64, f64)]>,
+    caldb_badpix: &[u8],
+    lld_pi: &[i16],
+    in_pixel_exposure: &[f64],
+    cfg: &NoiseCleanConfig,
+) -> GeneralizedCleanResult {
+    let np = noisypixclean_quad(events, caldb_badpix, in_pixel_exposure, cfg);
+    let ds = match gti {
+        Some(ivs) => crate::datasel::datasel_quad(&np.events, ivs),
+        None => np.events,
+    };
+    let sb = superbunchclean_quad(&ds, bunches, in_livetime, cfg);
+    let (hb_ev, hb_pexp) =
+        heavybunchclean_quad_with_exposure(&sb.events, bunches, lld_pi, &np.pixel_exposure, cfg);
+    let fp = flickpixclean_quad_with_gti(&hb_ev, &np.badpix_flags, &hb_pexp, gti, cfg);
+    let (mut singles, mut doubles) = eventsep_quad(&fp.events, cfg.double_time_sec);
+    if !sb.bti_intervals.is_empty() {
+        if let Some(ivs) = gti {
+            let updated_gti = crate::gtigen::subtract_intervals(ivs, &sb.bti_intervals);
+            let new_exp: f64 = updated_gti.iter().map(|&(a, b)| (b - a).max(0.0)).sum();
+            singles.exposure = new_exp;
+            doubles.exposure = new_exp;
+        }
+    }
+    GeneralizedCleanResult {
+        single_events: singles,
+        double_events: doubles,
+        livetime: sb.livetime,
+        badpix_flags: fp.badpix_flags,
+        pixel_exposure: fp.pixel_exposure,
+        bti_intervals: sb.bti_intervals,
+    }
 }

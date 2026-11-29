@@ -3,13 +3,15 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use astrosat_core::{header_f64_lenient, lightcurve_bin_center_offset};
 use astrosat_fits::{FitsFile, HduKind};
 use astrosat_laxpc::background::ChannelMap;
 use astrosat_laxpc::types::{utc_to_mission_day, LaxpcUnit};
 use serde::Serialize;
 
 use crate::http_util::{
-    query_bool, query_required, query_usize, resolve_existing_file, ApiError, ApiResult,
+    query_bool, query_required, query_usize, resolve_existing_dir, resolve_existing_file,
+    validate_raw_path, ApiError, ApiResult,
 };
 
 // ---------------------------------------------------------------------------
@@ -35,6 +37,7 @@ pub struct LightCurveResponse {
     pub tstart: Option<f64>,
     pub tstop: Option<f64>,
     pub timedel: Option<f64>,
+    pub timepixr: f64,
     pub effective_timedel: Option<f64>,
     pub rebin: usize,
     pub effective_rebin: usize,
@@ -54,9 +57,10 @@ pub struct LightCurveResponse {
 pub fn handle_lightcurve(
     params: &HashMap<String, String>,
     data_dir: &Path,
+    allowed_dirs: &[PathBuf],
 ) -> ApiResult<LightCurveResponse> {
     let raw_path = query_required(params, "path")?;
-    let path = resolve_existing_file(raw_path, data_dir)?;
+    let path = resolve_existing_file(raw_path, data_dir, allowed_dirs)?;
     let rebin = query_usize(params, "rebin", 1)?;
     if rebin == 0 {
         return Err(ApiError::bad_request("rebin must be >= 1"));
@@ -80,14 +84,24 @@ pub fn handle_lightcurve(
         .as_bintable()
         .map_err(|e| ApiError::bad_request(format!("HDU '{hdu_name}' is not a BINTABLE: {e}")))?;
 
-    let time_raw = bt
+    let mut time_raw = bt
         .read_col_f64("TIME")
         .map_err(|e| ApiError::bad_request(format!("missing TIME column in '{hdu_name}': {e}")))?;
 
-    let timedel = hdr
-        .get_f64("TIMEDEL")
+    let timedel = header_f64_lenient(hdr, "TIMEDEL")
         .filter(|v| v.is_finite() && *v > 0.0)
         .or_else(|| infer_timedel(&time_raw));
+    let timepixr = header_f64_lenient(hdr, "TIMEPIXR")
+        .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+        .unwrap_or(0.5);
+    let bin_center_offset = lightcurve_bin_center_offset(hdr, timedel);
+    if bin_center_offset != 0.0 {
+        for t in &mut time_raw {
+            if t.is_finite() {
+                *t += bin_center_offset;
+            }
+        }
+    }
 
     let (rate_raw, error_raw, units) = if bt.column_index("RATE").is_some() {
         let r = bt
@@ -99,7 +113,13 @@ pub fn handle_lightcurve(
             .unwrap_or_else(|_| {
                 let dt = timedel.unwrap_or(1.0);
                 r.iter()
-                    .map(|&rv| if rv > 0.0 && dt > 0.0 { (rv / dt).sqrt() } else { 0.0 })
+                    .map(|&rv| {
+                        if rv > 0.0 && dt > 0.0 {
+                            (rv / dt).sqrt()
+                        } else {
+                            0.0
+                        }
+                    })
                     .collect()
             });
         (r, e, "counts/s".to_string())
@@ -142,8 +162,14 @@ pub fn handle_lightcurve(
     };
     let effective_rebin = rebin.saturating_mul(extra_factor).max(1);
 
-    let (time, rate, error, fracexp) =
-        rebin_lightcurve(&time_raw, &rate_raw, &error_raw, &frac_raw, effective_rebin, has_fracexp);
+    let (time, rate, error, fracexp) = rebin_lightcurve(
+        &time_raw,
+        &rate_raw,
+        &error_raw,
+        &frac_raw,
+        effective_rebin,
+        has_fracexp,
+    );
 
     let (mean_rate, min_rate, max_rate) = summary_stats(&rate);
     let gtis = extract_gtis(&fits);
@@ -184,6 +210,7 @@ pub fn handle_lightcurve(
         tstart,
         tstop,
         timedel,
+        timepixr,
         effective_timedel: timedel.map(|d| d * (effective_rebin as f64)),
         rebin,
         effective_rebin,
@@ -212,7 +239,11 @@ pub fn rebin_lightcurve(
     factor: usize,
     use_fracexp_weights: bool,
 ) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
-    let n = time.len().min(rate.len()).min(error.len()).min(fracexp.len());
+    let n = time
+        .len()
+        .min(rate.len())
+        .min(error.len())
+        .min(fracexp.len());
     let k = factor.max(1);
     if k == 1 {
         let mut out_t = Vec::with_capacity(n);
@@ -223,8 +254,16 @@ pub fn rebin_lightcurve(
             if time[i].is_finite() && rate[i].is_finite() {
                 out_t.push(time[i]);
                 out_r.push(rate[i]);
-                out_e.push(if error[i].is_finite() { error[i].max(0.0) } else { 0.0 });
-                out_f.push(if fracexp[i].is_finite() { fracexp[i] } else { 1.0 });
+                out_e.push(if error[i].is_finite() {
+                    error[i].max(0.0)
+                } else {
+                    0.0
+                });
+                out_f.push(if fracexp[i].is_finite() {
+                    fracexp[i]
+                } else {
+                    1.0
+                });
             }
         }
         return (out_t, out_r, out_e, out_f);
@@ -373,19 +412,23 @@ pub struct SpectrumResponse {
 pub fn handle_spectrum(
     params: &HashMap<String, String>,
     data_dir: &Path,
+    allowed_dirs: &[PathBuf],
 ) -> ApiResult<SpectrumResponse> {
     let raw_path = query_required(params, "path")?;
-    let path = resolve_existing_file(raw_path, data_dir)?;
+    let path = resolve_existing_file(raw_path, data_dir, allowed_dirs)?;
     let good_only = query_bool(params, "good_only", true)?;
     let hdu_param = params
         .get("hdu")
         .map(|s| s.trim())
         .filter(|s| !s.is_empty());
-    let caldb_param = params
+    let caldb_param = match params
         .get("caldb")
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
-        .map(PathBuf::from);
+    {
+        Some(raw) => Some(resolve_existing_dir(Some(raw), data_dir, allowed_dirs)?),
+        None => None,
+    };
 
     let fits = open_fits_clean(&path)?;
     let (hdu_idx, hdu_name) = select_spectrum_hdu(&fits, hdu_param)?;
@@ -476,6 +519,7 @@ pub fn handle_spectrum(
         tstart,
         caldb_param.as_deref(),
         data_dir,
+        allowed_dirs,
     );
 
     let total_channels = channels.len();
@@ -612,6 +656,7 @@ fn resolve_spectrum_energies(
     tstart: Option<f64>,
     caldb_explicit: Option<&Path>,
     data_dir: &Path,
+    allowed_dirs: &[PathBuf],
 ) -> (Vec<f64>, Vec<f64>, bool, String) {
     let n = channels.len();
 
@@ -621,7 +666,9 @@ fn resolve_spectrum_energies(
     }
 
     // 2. Sibling or CALDB RESPFILE / .rsp matching stem
-    if let Some(rsp_path) = find_response_file(spec_path, respfile, caldb_explicit, data_dir) {
+    if let Some(rsp_path) =
+        find_response_file(spec_path, respfile, caldb_explicit, data_dir, allowed_dirs)
+    {
         if let Ok(rfits) = open_fits_clean(&rsp_path) {
             if let Some((emin, emax)) = read_ebounds_from_fits(&rfits, channels) {
                 let src = rsp_path
@@ -657,7 +704,10 @@ fn resolve_spectrum_energies(
     // 4. CZTI standard PI formula: E_min = 5.0 + 0.5 * PI, E_max = 5.5 + 0.5 * PI
     let is_czti = inst_up.contains("CZTI")
         || fname_lo.contains("czt")
-        || (chantype.map(|c| c.eq_ignore_ascii_case("PI")).unwrap_or(false) && n == 512);
+        || (chantype
+            .map(|c| c.eq_ignore_ascii_case("PI"))
+            .unwrap_or(false)
+            && n == 512);
     if is_czti {
         let emin: Vec<f64> = channels.iter().map(|&c| 5.0 + 0.5 * (c as f64)).collect();
         let emax: Vec<f64> = channels.iter().map(|&c| 5.5 + 0.5 * (c as f64)).collect();
@@ -708,41 +758,64 @@ fn find_response_file(
     respfile: Option<&str>,
     caldb_explicit: Option<&Path>,
     data_dir: &Path,
+    allowed_dirs: &[PathBuf],
 ) -> Option<PathBuf> {
     let parent = spec_path.parent();
     if let Some(rf) = respfile {
-        let rfp = Path::new(rf);
-        if rfp.is_file() {
-            return Some(rfp.to_path_buf());
-        }
-        if let Some(dir) = parent {
-            let p = dir.join(rf);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-        for base in caldb_search_dirs(caldb_explicit, data_dir) {
-            let p = base.join(rf);
-            if p.is_file() {
-                return Some(p);
+        // Validate raw RESPFILE string to block NUL bytes and `..` traversal, and enforce
+        // canonical containment in data_dir / allowed_dirs (or server-controlled CALDB dirs).
+        if let Ok(rf_rel) = validate_raw_path(rf) {
+            if rf_rel.is_absolute() {
+                if let Ok(p) = resolve_existing_file(rf, data_dir, allowed_dirs) {
+                    return Some(p);
+                }
+            } else {
+                if let Some(dir) = parent {
+                    let joined = dir.join(&rf_rel);
+                    if let Ok(p) =
+                        resolve_existing_file(&joined.to_string_lossy(), data_dir, allowed_dirs)
+                    {
+                        return Some(p);
+                    }
+                }
+                if let Ok(p) = resolve_existing_file(rf, data_dir, allowed_dirs) {
+                    return Some(p);
+                }
+                for base in caldb_search_dirs(caldb_explicit, data_dir) {
+                    if let Ok(p) = resolve_existing_file(rf, &base, &[]) {
+                        return Some(p);
+                    }
+                }
             }
         }
     }
     // Check sibling `.rsp` with the same file stem (standard CZTI convention: `foo.pha` -> `foo.rsp`)
     let rsp_sibling = spec_path.with_extension("rsp");
-    if rsp_sibling.is_file() {
-        return Some(rsp_sibling);
+    if let Ok(p) = resolve_existing_file(&rsp_sibling.to_string_lossy(), data_dir, allowed_dirs) {
+        return Some(p);
     }
     None
 }
 
 pub fn detect_laxpc_unit(detnam: Option<&str>, lower_name: &str) -> Option<LaxpcUnit> {
     let d = detnam.unwrap_or("").to_ascii_uppercase();
-    if d.contains("10") || d.ends_with('1') || lower_name.contains("lxp1") || lower_name.contains("lx10") {
+    if d.contains("10")
+        || d.ends_with('1')
+        || lower_name.contains("lxp1")
+        || lower_name.contains("lx10")
+    {
         Some(LaxpcUnit::Lxp10)
-    } else if d.contains("20") || d.ends_with('2') || lower_name.contains("lxp2") || lower_name.contains("lx20") {
+    } else if d.contains("20")
+        || d.ends_with('2')
+        || lower_name.contains("lxp2")
+        || lower_name.contains("lx20")
+    {
         Some(LaxpcUnit::Lxp20)
-    } else if d.contains("30") || d.ends_with('3') || lower_name.contains("lxp3") || lower_name.contains("lx30") {
+    } else if d.contains("30")
+        || d.ends_with('3')
+        || lower_name.contains("lxp3")
+        || lower_name.contains("lx30")
+    {
         Some(LaxpcUnit::Lxp30)
     } else {
         None
@@ -919,9 +992,10 @@ pub struct ImageResponse {
 pub fn handle_image(
     params: &HashMap<String, String>,
     data_dir: &Path,
+    allowed_dirs: &[PathBuf],
 ) -> ApiResult<ImageResponse> {
     let raw_path = query_required(params, "path")?;
-    let path = resolve_existing_file(raw_path, data_dir)?;
+    let path = resolve_existing_file(raw_path, data_dir, allowed_dirs)?;
     let hdu_param = params
         .get("hdu")
         .map(|s| s.trim())
@@ -958,9 +1032,7 @@ pub fn handle_image(
     }
 
     if available_image_hdus.is_empty() {
-        return Err(ApiError::bad_request(
-            "no 2D IMAGE HDU found in FITS file",
-        ));
+        return Err(ApiError::bad_request("no 2D IMAGE HDU found in FITS file"));
     }
 
     let selected = if let Some(req) = hdu_param {
@@ -969,17 +1041,13 @@ pub fn handle_image(
                 .iter()
                 .find(|opt| opt.index == idx)
                 .cloned()
-                .ok_or_else(|| {
-                    ApiError::bad_request(format!("HDU {idx} is not a 2D IMAGE HDU"))
-                })?
+                .ok_or_else(|| ApiError::bad_request(format!("HDU {idx} is not a 2D IMAGE HDU")))?
         } else {
             available_image_hdus
                 .iter()
                 .find(|opt| opt.extname.eq_ignore_ascii_case(req))
                 .cloned()
-                .ok_or_else(|| {
-                    ApiError::bad_request(format!("2D IMAGE HDU '{req}' not found"))
-                })?
+                .ok_or_else(|| ApiError::bad_request(format!("2D IMAGE HDU '{req}' not found")))?
         }
     } else {
         // Prefer FULL_DPI / FULL_DPH / SKY_IMAGE / IMAGE over single quadrants when available
@@ -993,9 +1061,9 @@ pub fn handle_image(
             .unwrap_or_else(|| available_image_hdus[0].clone())
     };
 
-    let hdu = fits
-        .hdu(selected.index)
-        .map_err(|e| ApiError::bad_request(format!("failed to read HDU {}: {e}", selected.index)))?;
+    let hdu = fits.hdu(selected.index).map_err(|e| {
+        ApiError::bad_request(format!("failed to read HDU {}: {e}", selected.index))
+    })?;
     let hdr = hdu.header();
     let img = hdu
         .as_image()
@@ -1219,7 +1287,7 @@ pub fn header_str_any(fits: &FitsFile, primary_hdu: usize, key: &str) -> Option<
 pub fn header_f64_any(fits: &FitsFile, primary_hdu: usize, key: &str) -> Option<f64> {
     for idx in [primary_hdu, 0, 1] {
         if let Ok(h) = fits.hdu(idx) {
-            if let Some(v) = h.header().get_f64(key) {
+            if let Some(v) = header_f64_lenient(h.header(), key) {
                 if v.is_finite() {
                     return Some(v);
                 }

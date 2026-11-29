@@ -9,7 +9,32 @@ import sys
 import numpy as np
 from fits_reader import read_fits
 
-REF_L2_DIR = "/mnt/d/ISRO/data/sample/laxpc_l2/20160107_G02_010T01_9000000252_level2/laxpc/01509"
+def resolve_ref_l2_dir(explicit: str | None = None) -> str:
+    if explicit:
+        return explicit
+    data_dir = os.environ.get("ASTROSAT_TEST_DATA", "").strip()
+    if data_dir:
+        return os.path.join(
+            data_dir,
+            "sample",
+            "laxpc_l2",
+            "20160107_G02_010T01_9000000252_level2",
+            "laxpc",
+            "01509",
+        )
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    candidate = os.path.join(
+        repo_root,
+        "data",
+        "sample",
+        "laxpc_l2",
+        "20160107_G02_010T01_9000000252_level2",
+        "laxpc",
+        "01509",
+    )
+    if os.path.isdir(candidate):
+        return candidate
+    raise RuntimeError("Set ASTROSAT_TEST_DATA or pass --ref-dir pointing to 9000000252_level2/laxpc/01509")
 
 
 def find_first(out_dir: str, patterns: list[str]) -> str | None:
@@ -78,6 +103,7 @@ def check_laxpc(
     bary_fmt_a: str | None = None,
     bary_de405_evn: str | None = None,
     parity_dir: str | None = None,
+    ref_dir: str | None = None,
 ) -> tuple[bool, list[str], dict]:
     errors: list[str] = []
     metrics: dict = {"units": {}, "parity_1024ch": {}}
@@ -166,9 +192,10 @@ def check_laxpc(
 
     # 2. Apples-to-apples parity run against official L2 reference (official GTI & 1024 ch, all 3 units)
     if parity_dir and os.path.isdir(parity_dir):
+        resolved_ref_l2_dir = resolve_ref_l2_dir(ref_dir)
         for unit in ("lxp1", "lxp2", "lxp3"):
-            ref_pha_p = os.path.join(REF_L2_DIR, unit, "modeEA", f"AS1G02_010T01_9000000252{unit}EA_level2.pha")
-            ref_gti_p = os.path.join(REF_L2_DIR, unit, "modeEA", f"AS1G02_010T01_9000000252{unit}EA_level2.gti")
+            ref_pha_p = os.path.join(resolved_ref_l2_dir, unit, "modeEA", f"AS1G02_010T01_9000000252{unit}EA_level2.pha")
+            ref_gti_p = os.path.join(resolved_ref_l2_dir, unit, "modeEA", f"AS1G02_010T01_9000000252{unit}EA_level2.gti")
             ref_gti = read_fits(ref_gti_p)[1]
             ref_exp = float(np.sum(ref_gti.read_column("STOP") - ref_gti.read_column("START")))
             ref_pha = read_fits(ref_pha_p)[1]
@@ -254,10 +281,11 @@ def main() -> int:
     parser.add_argument("--bary-fmt-a", default=None, help="Optional barycentered Format A level2.event.bary.fits path")
     parser.add_argument("--bary-de405-evn", default=None, help="Optional JPLEPH.405 barycentered LAXPC .evn path")
     parser.add_argument("--parity-dir", default=None, help="Optional 1024-ch official-GTI parity run directory")
+    parser.add_argument("--ref-dir", default=None, help="Official L2 laxpc/01509 reference directory (default: $ASTROSAT_TEST_DATA/...)")
     parser.add_argument("--json-out", default=None, help="Optional JSON summary output path")
     args = parser.parse_args()
 
-    ok, errors, metrics = check_laxpc(args.out_dir, args.bary_evn, args.bary_fmt_a, args.bary_de405_evn, args.parity_dir)
+    ok, errors, metrics = check_laxpc(args.out_dir, args.bary_evn, args.bary_fmt_a, args.bary_de405_evn, args.parity_dir, args.ref_dir)
     print(json.dumps({"passed": ok, "errors": errors, "metrics": metrics}, indent=2))
     if args.json_out:
         with open(args.json_out, "w", encoding="utf-8") as fh:

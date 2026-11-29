@@ -18,7 +18,14 @@ mod tests;
 
 use std::path::PathBuf;
 
-pub use server::{serve, UiServer};
+pub use server::{is_loopback_host, serve, serve_with_options, UiServer};
+
+/// Additional security and path-containment options for [`UiServer`] and [`serve_with_options`].
+#[derive(Debug, Clone, Default)]
+pub struct UiServerOptions {
+    pub allowed_dirs: Vec<PathBuf>,
+    pub auth_token: Option<String>,
+}
 
 /// Configuration for the local AstroSat web UI server (`astrosat ui`).
 #[derive(Debug, Clone)]

@@ -105,12 +105,7 @@ pub fn apply_ogip_meta(hdr: &mut Header, meta: &OgipMeta) {
 }
 
 /// Build an OGIP-compliant `GTI` (Good Time Interval) BINTABLE HDU.
-pub fn build_gti_hdu(
-    extname: &str,
-    starts: &[f64],
-    stops: &[f64],
-    meta: &OgipMeta,
-) -> Result<Hdu> {
+pub fn build_gti_hdu(extname: &str, starts: &[f64], stops: &[f64], meta: &OgipMeta) -> Result<Hdu> {
     let mut hdu = BinTableBuilder::new(extname)
         .add_f64("START", Some("s"), starts.to_vec())
         .add_f64("STOP", Some("s"), stops.to_vec())
@@ -204,18 +199,38 @@ pub fn build_spectrum_hdu(
 
     let mut hdu = b
         .header_str("HDUCLASS", "OGIP", "format conforms to OGIP standard")
-        .header_str("HDUCLAS1", "SPECTRUM", "PHA dataset (OGIP memo OGIP-92-007)")
-        .header_str("HDUVERS", "1.2.0", "version of format (OGIP memo OGIP-92-007)")
+        .header_str(
+            "HDUCLAS1",
+            "SPECTRUM",
+            "PHA dataset (OGIP memo OGIP-92-007)",
+        )
+        .header_str(
+            "HDUVERS",
+            "1.2.0",
+            "version of format (OGIP memo OGIP-92-007)",
+        )
         .header_str("CHANTYPE", &spec.chantype, "channel type (PHA or PI)")
-        .header_i64("DETCHANS", spec.detchans, "total number of detector channels")
+        .header_i64(
+            "DETCHANS",
+            spec.detchans,
+            "total number of detector channels",
+        )
         .header_bool("POISSERR", spec.poisserr, "Poissonian errors applicable")
         .header_f64("AREASCAL", spec.areascal, "area scaling factor")
         .header_f64("BACKSCAL", spec.backscal, "background scaling factor")
         .header_f64("CORRSCAL", spec.corrscal, "correction scaling factor")
         .header_f64("SYS_ERR", spec.sys_err, "fractional systematic error")
         .header_str("BACKFILE", &spec.backfile, "associated background filename")
-        .header_str("RESPFILE", &spec.respfile, "associated redistribution matrix filename")
-        .header_str("ANCRFILE", &spec.ancrfile, "associated ancillary response filename")
+        .header_str(
+            "RESPFILE",
+            &spec.respfile,
+            "associated redistribution matrix filename",
+        )
+        .header_str(
+            "ANCRFILE",
+            &spec.ancrfile,
+            "associated ancillary response filename",
+        )
         .header_str("CORRFILE", &spec.corrfile, "associated correction filename")
         .build()?;
 
@@ -274,10 +289,7 @@ pub struct ResponseMatrixData {
 }
 
 /// Build OGIP 1.3.0 `MATRIX` and `EBOUNDS` HDUs for `.rmf` / `.rsp` files.
-pub fn build_response_hdus(
-    rmf: &ResponseMatrixData,
-    meta: &OgipMeta,
-) -> Result<(Hdu, Hdu)> {
+pub fn build_response_hdus(rmf: &ResponseMatrixData, meta: &OgipMeta) -> Result<(Hdu, Hdu)> {
     let mut matrix_hdu = BinTableBuilder::new("MATRIX")
         .add_f32("ENERG_LO", Some("keV"), rmf.energ_lo.clone())
         .add_f32("ENERG_HI", Some("keV"), rmf.energ_hi.clone())
@@ -287,14 +299,30 @@ pub fn build_response_hdus(
         .add_var_i16("N_CHAN", None, rmf.n_chan.clone())
         .add_var_f32("MATRIX", None, rmf.matrix.clone())
         .header_str("HDUCLASS", "OGIP", "format conforms to OGIP standard")
-        .header_str("HDUCLAS1", "RESPONSE", "dataset relates to spectral response")
+        .header_str(
+            "HDUCLAS1",
+            "RESPONSE",
+            "dataset relates to spectral response",
+        )
         .header_str("HDUCLAS2", "RSP_MATRIX", "redistribution matrix")
         .header_str("HDUVERS", "1.3.0", "OGIP RMF format version")
         .header_str("RMFVERSN", "1992a", "OGIP classification of FITS format")
         .header_str("CHANTYPE", &rmf.chantype, "channel type")
-        .header_i64("DETCHANS", rmf.detchans, "total number of detector channels")
-        .header_i64("NUMGRP", rmf.n_grp.iter().map(|&g| g as i64).sum(), "total number of channel subsets")
-        .header_i64("NUMELT", rmf.matrix.iter().map(|m| m.len() as i64).sum(), "total number of response elements")
+        .header_i64(
+            "DETCHANS",
+            rmf.detchans,
+            "total number of detector channels",
+        )
+        .header_i64(
+            "NUMGRP",
+            rmf.n_grp.iter().map(|&g| g as i64).sum(),
+            "total number of channel subsets",
+        )
+        .header_i64(
+            "NUMELT",
+            rmf.matrix.iter().map(|m| m.len() as i64).sum(),
+            "total number of response elements",
+        )
         .header_f64("LO_THRES", rmf.lo_thresh, "lower probability threshold")
         .build()?;
     apply_ogip_meta(&mut matrix_hdu.header, meta);
@@ -304,18 +332,30 @@ pub fn build_response_hdus(
         .add_f32("E_MIN", Some("keV"), rmf.e_min.clone())
         .add_f32("E_MAX", Some("keV"), rmf.e_max.clone())
         .header_str("HDUCLASS", "OGIP", "format conforms to OGIP standard")
-        .header_str("HDUCLAS1", "RESPONSE", "dataset relates to spectral response")
-        .header_str("HDUCLAS2", "EBOUNDS", "nominal energy boundaries of channels")
+        .header_str(
+            "HDUCLAS1",
+            "RESPONSE",
+            "dataset relates to spectral response",
+        )
+        .header_str(
+            "HDUCLAS2",
+            "EBOUNDS",
+            "nominal energy boundaries of channels",
+        )
         .header_str("HDUVERS", "1.2.0", "OGIP EBOUNDS format version")
         .header_str("CHANTYPE", &rmf.chantype, "channel type")
-        .header_i64("DETCHANS", rmf.detchans, "total number of detector channels")
+        .header_i64(
+            "DETCHANS",
+            rmf.detchans,
+            "total number of detector channels",
+        )
         .build()?;
     apply_ogip_meta(&mut ebounds_hdu.header, meta);
 
     Ok((matrix_hdu, ebounds_hdu))
 }
 
-/// Build an AstroSat `ORBIT` BINTABLE HDU (`TIME` [s], `X,Y,Z` [km], `VX,VY,VZ` [km/s]).
+/// Build an AstroSat `ORBIT` BINTABLE HDU (`TIME` \[s\], `X,Y,Z` \[km\], `VX,VY,VZ` \[km/s\]).
 pub fn build_orbit_hdu(
     time: &[f64],
     pos_km: &[[f64; 3]],
@@ -386,13 +426,37 @@ pub fn apply_wcs(hdr: &mut Header, wcs: &WcsParams) {
     hdr.set_str("CTYPE2", &wcs.ctype2, "coordinate type for axis 2");
     hdr.set_f64("CRPIX1", wcs.crpix1, "reference pixel along axis 1");
     hdr.set_f64("CRPIX2", wcs.crpix2, "reference pixel along axis 2");
-    hdr.set_f64("CRVAL1", wcs.crval1, "[deg] coordinate value at reference pixel 1");
-    hdr.set_f64("CRVAL2", wcs.crval2, "[deg] coordinate value at reference pixel 2");
-    hdr.set_f64("CDELT1", wcs.cdelt1, "[deg/pixel] coordinate increment along axis 1");
-    hdr.set_f64("CDELT2", wcs.cdelt2, "[deg/pixel] coordinate increment along axis 2");
+    hdr.set_f64(
+        "CRVAL1",
+        wcs.crval1,
+        "[deg] coordinate value at reference pixel 1",
+    );
+    hdr.set_f64(
+        "CRVAL2",
+        wcs.crval2,
+        "[deg] coordinate value at reference pixel 2",
+    );
+    hdr.set_f64(
+        "CDELT1",
+        wcs.cdelt1,
+        "[deg/pixel] coordinate increment along axis 1",
+    );
+    hdr.set_f64(
+        "CDELT2",
+        wcs.cdelt2,
+        "[deg/pixel] coordinate increment along axis 2",
+    );
     hdr.set_f64("CROTA2", wcs.crota2, "[deg] rotation angle");
-    hdr.set_str("CUNIT1", &wcs.cunit1, "units of coordinate increment axis 1");
-    hdr.set_str("CUNIT2", &wcs.cunit2, "units of coordinate increment axis 2");
+    hdr.set_str(
+        "CUNIT1",
+        &wcs.cunit1,
+        "units of coordinate increment axis 1",
+    );
+    hdr.set_str(
+        "CUNIT2",
+        &wcs.cunit2,
+        "units of coordinate increment axis 2",
+    );
     hdr.set_str("RADESYS", &wcs.radesys, "celestial reference system");
     hdr.set_f64("EQUINOX", wcs.equinox, "equinox of celestial coord system");
 }
@@ -453,7 +517,9 @@ pub fn validate_ogip(fits: &FitsFile) -> Vec<ValidationIssue> {
 
             match hduclas1.as_deref() {
                 Some("SPECTRUM") => {
-                    for req in ["TELESCOP", "INSTRUME", "EXPOSURE", "CHANTYPE", "DETCHANS", "HDUVERS"] {
+                    for req in [
+                        "TELESCOP", "INSTRUME", "EXPOSURE", "CHANTYPE", "DETCHANS", "HDUVERS",
+                    ] {
                         if hdr.get(req).is_none() {
                             issues.push(ValidationIssue {
                                 hdu_index: idx,
@@ -509,7 +575,9 @@ pub fn validate_ogip(fits: &FitsFile) -> Vec<ValidationIssue> {
                         .get_str("HDUCLAS2")
                         .map(|s| s.trim().to_ascii_uppercase());
                     if hduclas2.as_deref() == Some("RSP_MATRIX") {
-                        for col in ["ENERG_LO", "ENERG_HI", "N_GRP", "F_CHAN", "N_CHAN", "MATRIX"] {
+                        for col in [
+                            "ENERG_LO", "ENERG_HI", "N_GRP", "F_CHAN", "N_CHAN", "MATRIX",
+                        ] {
                             if bt.column_index(col).is_none() {
                                 issues.push(ValidationIssue {
                                     hdu_index: idx,

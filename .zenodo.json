@@ -1,0 +1,28 @@
+{
+  "title": "astrosat-rs: Pure-Rust AstroSat CZTI & LAXPC Pipelines, Barycentering, and Studio Workbench",
+  "version": "0.1.0",
+  "upload_type": "software",
+  "license": "MIT",
+  "description": "Zero-patch, multi-threaded pure-Rust Level-1 to Level-2 reduction pipelines for ISRO AstroSat CZTI and LAXPC, Solar System barycentric correction, FITS 4.0 / OGIP I/O, and the embedded offline AstroSat Studio workbench.",
+  "creators": [
+    {
+      "name": "meural-operator"
+    }
+  ],
+  "keywords": [
+    "AstroSat",
+    "CZTI",
+    "LAXPC",
+    "X-ray astronomy",
+    "FITS",
+    "barycentric correction",
+    "Rust"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "https://github.com/meural-operator/astrosat-rs",
+      "relation": "isSupplementTo",
+      "scheme": "url"
+    }
+  ]
+}

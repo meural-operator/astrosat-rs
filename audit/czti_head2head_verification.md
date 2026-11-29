@@ -1,13 +1,13 @@
 # AstroSat CZTI Head-to-Head Legacy Oracle & Real-World Scenario Verification Report
 
-**Verifier:** `czti-oracle`  
+**Scope:** CZTI Oracle & Real-World Scenario Verification  
 **Date:** 2026-11-26  
-**Target Binary:** `/mnt/d/ISRO/target/release/astrosat` (`astrosat-czti` + `astrosat-cli`, post-`#88`/`#91` fixes)  
-**Legacy Oracle:** Untouched IUCAA CZTI Pipeline v3.0.1 C++/C/Fortran source (`data/ref_src/czti/czti_pipeline/czti/**`), compiled on GCC 15.2.0 (`libcfitsio.a` + minimal `pil`/`glog` shims in `/mnt/d/ISRO/.tmp/legacy_bins/czti/`)  
+**Target Binary:** `./target/release/astrosat` (`astrosat-czti` + `astrosat-cli`)  
+**Legacy Oracle:** Untouched IUCAA CZTI Pipeline v3.0.1 C++/C/Fortran source (`data/ref_src/czti/czti_pipeline/czti/**`), compiled on GCC 15.2.0 (`libcfitsio.a` + minimal `pil`/`glog` shims in `<work_dir>/legacy_bins/czti/`)  
 **Official Reference Datasets:**
 1. **Epoch 1 (2016 Crab):** `20160331_T01_112T01_9000000406` (Level-1 `modeM0` + `modeSS` + `aux` and official IUCAA Level-2 reference `9000000406_level2`)
-2. **Epoch 2 (2018 Crab):** `20181014_C04_007T02_9000002432` (downloaded to `data/sample/czti_2018/`; ~5945 s exposure, ~3.33M clean events across Q0–Q3)  
-**Automated Harness:** [verify_czti_head2head.py](file:///d:/ISRO/verification/verify_czti_head2head.py)  
+2. **Epoch 2 (2018 Crab):** `20181014_C04_007T02_9000002432` (~5945 s exposure, ~3.33M clean events across Q0–Q3)  
+**Automated Harness:** [verification/verify_czti_head2head.py](../verification/verify_czti_head2head.py)  
 **Overall Verdict:** **PASS (`0` failures across Scenarios C1, C2, and C3.1–C3.8; `0` warnings / `0` errors across all 15 FITS products in `fitsverify 4.22`)**
 
 ---
@@ -16,11 +16,11 @@
 
 We performed a full head-to-head numerical verification of `astrosat czti` against **all 19 compiled legacy CZTI Pipeline v3.0.1 binaries**, the **official IUCAA Level-2 reference datasets** across two epochs (`9000000406` and `9000002432`), and **8 ground-truth planted synthetic scenarios (C3.1–C3.8)**.
 
-1. **Three real bugs in `astrosat-czti` + one CLI polish item were uncovered during initial oracle verification (`#87`), fixed (`#88`, `#91`), and verified resolved:**
-   - **Bug 1 (HIGH — Fixed `#91`):** `image.rs::fft_cross_correlation_with_shift` had swapped `(xshift, yshift)` Fourier frequency axes, reversed `rustfft` phase sign, and inverted `swap_correlation_matrix` crop signs (`cy - half_crop` instead of `half_crop - cy`), flipping FFT sky images 180° and displacing peaks to `(224, 224)`. Post-fix, all 4 quadrants of 2018 Crab (`9000002432`) peak at exact **`(240, 240)`** (`SNR = 20.88, 11.67, 10.98, 11.39`), and the planted off-axis source at `(+2.40°, -1.80°)` is recovered at `(+2.34°, -1.75°)` (`SNR = 24.40`).
-   - **Bug 2 (HIGH — Fixed `#91`):** `image.rs::balanced_cross_correlation` transposed `SHADOWLIB` (`ThetaX` outer, `ThetaY` inner) into row-major `data[y*61 + x]` and hardcoded `CDELT1/2 = 0.29217°/pix` instead of `0.10°/pix`. Post-fix, `CDELT1 = CDELT2 = 0.10°/pix`, `COMMON balcc` peaks at `(30, 31)` (`SNR = 6.77`), and the planted off-axis source `(+2.40°, -1.80°)` is recovered at `(+2.40°, -1.70°)` (1 grid cell).
-   - **Bug 3 (MEDIUM — Fixed `#91`):** `bindata.rs` previously hardcoded `.pha` `QUALITY = 0` and static grouping (121–155 `QUALITY` and 238 `GROUPING` mismatches vs legacy `cztbindata`). Post-fix (`level2validation.cpp:4867-5004`), **`0` `QUALITY` and `0` `GROUPING` mismatches across all 4 quadrants (2,048 channels)**.
-   - **CLI Polish (`#88`):** `czti bindata --ra`/`--dec` switched to `Option<f64>` so targeting `(0.0, 0.0)` never collides with the legacy fallback sentinel.
+1. **Three real bugs in `astrosat-czti` + one CLI polish item were uncovered during initial oracle verification, fixed, and verified resolved:**
+   - **Bug 1 (HIGH — Fixed):** `image.rs::fft_cross_correlation_with_shift` had swapped `(xshift, yshift)` Fourier frequency axes, reversed `rustfft` phase sign, and inverted `swap_correlation_matrix` crop signs (`cy - half_crop` instead of `half_crop - cy`), flipping FFT sky images 180° and displacing peaks to `(224, 224)`. Post-fix, all 4 quadrants of 2018 Crab (`9000002432`) peak at exact **`(240, 240)`** (`SNR = 20.88, 11.67, 10.98, 11.39`), and the planted off-axis source at `(+2.40°, -1.80°)` is recovered at `(+2.34°, -1.75°)` (`SNR = 24.40`).
+   - **Bug 2 (HIGH — Fixed):** `image.rs::balanced_cross_correlation` transposed `SHADOWLIB` (`ThetaX` outer, `ThetaY` inner) into row-major `data[y*61 + x]` and hardcoded `CDELT1/2 = 0.29217°/pix` instead of `0.10°/pix`. Post-fix, `CDELT1 = CDELT2 = 0.10°/pix`, `COMMON balcc` peaks at `(30, 31)` (`SNR = 6.77`), and the planted off-axis source `(+2.40°, -1.80°)` is recovered at `(+2.40°, -1.70°)` (1 grid cell).
+   - **Bug 3 (MEDIUM — Fixed):** `bindata.rs` previously hardcoded `.pha` `QUALITY = 0` and static grouping (121–155 `QUALITY` and 238 `GROUPING` mismatches vs legacy `cztbindata`). Post-fix (`level2validation.cpp:4867-5004`), **`0` `QUALITY` and `0` `GROUPING` mismatches across all 4 quadrants (2,048 channels)**.
+   - **CLI Polish:** `czti bindata --ra`/`--dec` switched to `Option<f64>` so targeting `(0.0, 0.0)` never collides with the legacy fallback sentinel.
 2. **Every remaining numerical difference against Official L2 / Legacy v3.0.1 is 100% mathematically accounted for — and in every case `astrosat-czti` is proven right or strictly cleaner than legacy C++:**
    - Stage 1 raw decode & bunch counts: **0 diff** vs legacy v3.0.1 (`554,700 / 580,330 / 579,643 / 683,169` events; `96,348 / 101,751 / 99,363 / 94,089` bunches).
    - Stage 1 `_bc.evt` row diffs (`-0.05%` to `-0.75%`): **100.00%** proven caused by a legacy C++ bug (`cztbunchcleanv2.cpp:744` missing `maxhist = modhist[k]` in dominant-module selection + `prev2_*` ordering).
@@ -33,7 +33,7 @@ We performed a full head-to-head numerical verification of `astrosat czti` again
 
 ## 2. Legacy CZTI v3.0.1 Compilation & Runtime Report (GCC 15.2.0)
 
-All **19** legacy CZTI v3.0.1 C++, C, and Fortran modules were compiled into `/mnt/d/ISRO/.tmp/legacy_bins/czti/bin/` with **zero modifications to `data/ref_src/**`**, linked against `/mnt/d/ISRO/.toolchain/cfitsio/lib/libcfitsio.a -lz` plus minimal in-`.tmp` shims for HEASoft PIL (`shim/pil_shim.c` -> `libpil.a`) and Google glog (`shim/include/glog/logging.h`, `shim/glog_shim.cpp` -> `libglog.a`) using `-std=gnu++11 -fpermissive`.
+All **19** legacy CZTI v3.0.1 C++, C, and Fortran modules were compiled into `<work_dir>/legacy_bins/czti/bin/` with **zero modifications to `data/ref_src/**`**, linked against `<cfitsio_prefix>/lib/libcfitsio.a -lz` plus minimal local shims for HEASoft PIL (`shim/pil_shim.c` -> `libpil.a`) and Google glog (`shim/include/glog/logging.h`, `shim/glog_shim.cpp` -> `libglog.a`) using `-std=gnu++11 -fpermissive`.
 
 | Legacy Module | Build Status (GCC 15.2.0) | Runtime Status & Honest Observations |
 |---|---|---|
@@ -57,7 +57,7 @@ All **19** legacy CZTI v3.0.1 C++, C, and Fortran modules were compiled into `/m
 
 ## 3. Bugs Found During Oracle Verification & Post-Fix Re-Verification
 
-| Bug ID | Severity | File & Root Cause | Before Fix (`#87`) | After Fix (`#88`/`#91`) |
+| Bug ID | Severity | File & Root Cause | Before Fix | After Fix |
 |---|---|---|---|---|
 | **B1** | **HIGH** | `crates/astrosat-czti/src/image.rs::fft_cross_correlation_with_shift` — swapped `(xshift, yshift)` axes, inverted `rustfft` phase sign, inverted `swap_correlation_matrix` crop signs (`cy - half_crop`) | 2016 Q2/Q3 FFT peaks flipped to `(224, 224)`; off-axis sources mirrored 180° | 2016 Q0/Q2/Q3 at `(240, 240)`; **2018 ALL 4 quads at `(240, 240)`** (`SNR 11–21`); planted `(+2.40°, -1.80°)` recovered at `(+2.34°, -1.75°)` (`SNR = 24.40`) |
 | **B2** | **HIGH** | `crates/astrosat-czti/src/image.rs::balanced_cross_correlation` — transposed `SHADOWLIB` (`ThetaX` outer, `ThetaY` inner) into `data[y*61+x]` & wrong `CDELT = 0.29217°/pix` | `balcc` transposed + 2.92× angular scale error | `CDELT1 = CDELT2 = 0.10°/pix`; `COMMON balcc` peaks `(30, 31)` (`SNR = 6.77`); planted `(+2.40°, -1.80°)` recovered at `(+2.40°, -1.70°)` |
@@ -167,7 +167,7 @@ All **19** legacy CZTI v3.0.1 C++, C, and Fortran modules were compiled into `/m
 | # | Observed Discrepancy | Exact Quantitative Breakdown | Root-Cause Mathematical Proof | Verdict |
 |---|---|---|---|---|
 | **D1** | Stage 1 `_bc.evt` row diffs vs Ref/Legacy (`-150, -245, -136, -2864` = `-0.05%` to `-0.75%`) | **100.00%** (`1,413/1,413` only-in-ref & `1,264/1,264` only-in-Rust in Q0; `4,365/4,365` & `1,503/1,503` in Q3) occur strictly within `skipT2 = 1 ms` after a bunch end | Legacy `cztbunchcleanv2.cpp:744` writes `if (modhist[k] > maxhist) { prev_bunch_module = k; }` **without updating `maxhist = modhist[k]`**, so it always picks the *last* non-empty `DetID` instead of `argmax(modhist)` as the dominant module! Rust (`bunchclean.rs:503-506`) updates `maxhist = cnt` correctly. | **Rust is RIGHT; Legacy C++ bug** |
-| **D2** | Stage 1 `_bc.evt` energy/PI diffs (`14,613` events with `\|ΔE\| > 1e-3 keV`, up to `20.7 keV / 42 PI`) | **14,613 / 14,613 (100.0000%, `0` unexplained)** across Q0–Q3 | Two proven legacy C++ bugs: **(1)** `cztscience2event.cpp` calls `remove_junk_temperature()` on Q0 only and **omits it on Q1, Q2, Q3**, leaving corrupt telemetry spikes (`5,511 °C` Q1 det1, `40,581 °C` Q2 det10, `0 °C` Q2 det2, `42,216 °C` Q3 det11, `25,540 °C` Q3 det2); **(2)** `level2validation.cpp:2466-2468` computes `offset_temp = T1 - slope * t1` in **`float32`** at $t_1 \approx 1.97 \times 10^8\text{ s}$ (1 ULP $= 0.125\ ^\circ\text{C}$), causing catastrophic cancellation across the $12.5\ ^\circ\text{C}$ gain-bin boundary (e.g., Q1 det11 at $t = 197325568.343$: exact $T = 12.4403\ ^\circ\text{C} \to \text{GAIN}_{10} = 217.690\text{ keV}$, legacy `float32` jumps to $12.50\ ^\circ\text{C} \to \text{GAIN}_{15} = 196.972\text{ keV}$, a `20.718 keV` error!). | **Rust is RIGHT; Two Legacy C++ bugs** |
+| **D2** | Stage 1 `_bc.evt` energy/PI diffs (`14,613` events with `\|ΔE\| > 1e-3 keV`, up to `20.7 keV / 42 PI`) | **14,613 / 14,613 (100.0000%, `0` unexplained)** across Q0–Q3 | Two proven legacy C++ bugs: **(1)** `cztscience2event.cpp` calls `remove_junk_temperature()` on Q0 only and **omits it on Q1, Q2, Q3**, leaving corrupt telemetry spikes (`5,511 °C` Q1 det1, `40,581 °C` Q2 det10, `0 °C` Q2 det2, `42,216 °C` Q3 det11, `25,540 °C` Q3 det2); **(2)** `level2validation.cpp:2466-2468` computes `offset_temp = T1 - slope * t1` in **`float32`** at $t_1 \approx 1.97 \times 10^8\text{ s}$ (1 ULP $= 0.125\ ^\circ\text{C}$), causing floating-point precision loss across the $12.5\ ^\circ\text{C}$ gain-bin boundary (e.g., Q1 det11 at $t = 197325568.343$: exact $T = 12.4403\ ^\circ\text{C} \to \text{GAIN}_{10} = 217.690\text{ keV}$, legacy `float32` jumps to $12.50\ ^\circ\text{C} \to \text{GAIN}_{15} = 196.972\text{ keV}$, a `20.718 keV` error!). | **Rust is RIGHT; Two Legacy C++ bugs** |
 | **D3** | Stage 2 Q3 GTI exposure `-1.7652 s` (`-0.49%`) vs official 2016 L2 (`362.0002 s` vs `363.7653 s`) | Exact **`0.000000 s`** diff vs compiled legacy v3.0.1 `cztgtigen` on all 5 GTI HDUs | Official `9000000406_level2` (May 2016) was generated by v1.0 before `minexposure = 1.05 s` existed. The `-1.7652 s` difference is literally two short Q3 intervals (`0.930 s + 0.835 s = 1.765 s < 1.05 s`) pruned identically by both legacy v3.0.1 and Rust. | **Exact Match to Legacy v3.0.1** |
 | **D4** | Stage 2 Aspect mean `(RA, DEC)` differs by `(+0.134°, +0.053°)` (`8 arcmin`) vs official L2 header | Legacy averages `1,297` rows including **3 corrupt `(RA=0.0, DEC=0.0)`** Earth-occultation rows outside GTI | Over the science GTI (`363` rows), Rust matches official aspect to `0.00005°` (`0.18 arcsec`), completely eliminating the `8 arcmin` bias caused by unmasked `(0, 0)` rows. | **Rust is STRICTLY BETTER** |
 | **D5** | Stage 3 Q1 `.pha` `-0.023%` (`-0.90` counts out of `3,886`) vs compiled legacy v3.0.1 `cztbindata` | **100.0% (`1,551 / 1,551`)** of events with `\|ΔWT\| > 1e-4` lie in `Q1 DETID == 3` (`max \|ΔWT\| = 0.017`) | Legacy `cztbindata.h:128` stores `RAsrc`, `DECsrc` in `float32`, shifting `THETAX/Y` by `0.000036°` (`0.13 arcsec`) $\to \Delta x = 478\text{ mm} \cdot \tan(0.000036^\circ) \approx 0.3\text{–}0.4\ \mu\text{m}$, which nudges `Q1 DETID 3` across **one** `20 μm` oversampled mask cell (`1 / 123 = 0.008130` open-fraction step). Rust preserves full `f64` coordinates. | **Rust is Higher Precision (`f64` vs `f32`)** |
@@ -178,13 +178,12 @@ All **19** legacy CZTI v3.0.1 C++, C, and Fortran modules were compiled into `/m
 
 ## 8. Reproducibility
 
-Re-run the entire verification suite (Scenarios C1, C2, and C3.1–C3.8) from WSL:
+Re-run the entire verification suite (Scenarios C1, C2, and C3.1–C3.8):
 
 ```bash
-source /mnt/d/ISRO/scripts/env.sh
-/home/diat/miniconda3/envs/turbo_nigo/bin/python /mnt/d/ISRO/verification/verify_czti_head2head.py
+ASTROSAT_TEST_DATA=/path/to/astrosat/data python3 verification/verify_czti_head2head.py
 # Or reuse existing Rust C1 outputs (~45 s):
-/home/diat/miniconda3/envs/turbo_nigo/bin/python /mnt/d/ISRO/verification/verify_czti_head2head.py --skip-c1-rerun
+ASTROSAT_TEST_DATA=/path/to/astrosat/data python3 verification/verify_czti_head2head.py --skip-c1-rerun
 ```
 
-All compiled legacy binaries, logs, and intermediate runs remain strictly on `D:` under `/mnt/d/ISRO/.tmp/legacy_bins/czti/`.
+All compiled legacy binaries, logs, and intermediate runs remain strictly inside `<work_dir>/legacy_bins/czti/`.

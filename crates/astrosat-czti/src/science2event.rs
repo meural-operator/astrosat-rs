@@ -4,8 +4,8 @@
 //! 16-bit words) into calibrated Level-2 event lists (`Q0..Q3`), cosmic-ray onboard bunch tables,
 //! `VETOSPECTRUM`, `SSM Data`, `TEMP`, and frame header housekeeping (`*.hdr`).
 
-use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 use crate::types::{
     detid_pixid_to_detxy, BunchTable, FrameHeaderTable, QuadEvents, SsmDataTable, TempTable,
@@ -233,7 +233,11 @@ pub fn decode_packet(pkt: &[u8], big_endian: bool) -> DecodedPacket {
         (Some(raw_wcnt), None)
     };
 
-    let quad_id: i8 = if data_id < 12 { (data_id % 4) as i8 } else { -1 };
+    let quad_id: i8 = if data_id < 12 {
+        (data_id % 4) as i8
+    } else {
+        -1
+    };
 
     let valid_wcnt = match wcnt {
         Some(wc) if is_first => (wc as usize) <= (PACKET_WORDS - 16),
@@ -241,12 +245,8 @@ pub fn decode_packet(pkt: &[u8], big_endian: bool) -> DecodedPacket {
         None => false,
     };
 
-    let is_valid = sync1 == SYNC1
-        && sync2 == SYNC2
-        && data_id < 16
-        && mml < 4
-        && mode_id < 16
-        && valid_wcnt;
+    let is_valid =
+        sync1 == SYNC1 && sync2 == SYNC2 && data_id < 16 && mml < 4 && mode_id < 16 && valid_wcnt;
 
     let (feb_header, hbt_data) = if is_valid {
         let wc = wcnt.unwrap_or(0) as usize;
@@ -280,7 +280,10 @@ pub fn decode_packet(pkt: &[u8], big_endian: bool) -> DecodedPacket {
 }
 
 /// Assemble raw 2048-byte packets into contiguous valid frames (mirroring `segregate_data`).
-pub fn assemble_frames(raw_packets: &[&[u8]], big_endian: bool) -> (Vec<DecodedFrame>, usize, usize) {
+pub fn assemble_frames(
+    raw_packets: &[&[u8]],
+    big_endian: bool,
+) -> (Vec<DecodedFrame>, usize, usize) {
     let mut frames: Vec<DecodedFrame> = Vec::new();
     let mut current_valid = false;
     let mut invalid_packets = 0usize;
@@ -494,18 +497,26 @@ where
         out.headers.boot_page_no.push(frame.header.boot_page_no);
         out.headers.czt_no.push(frame.feb.czt_no);
         out.headers.czt_status.push(frame.feb.czt_status as u8);
-        out.headers.evt_read_mode.push(frame.feb.event_read_mode as u8);
+        out.headers
+            .evt_read_mode
+            .push(frame.feb.event_read_mode as u8);
         out.headers.cmd_status.push(frame.feb.cmd_status as u8);
         out.headers.buffer_no.push(frame.feb.buffer_no as u8);
         out.headers.base_add.push(frame.feb.base_add);
-        out.headers.veto_spec_range.push(frame.feb.veto_spec_range as u8);
+        out.headers
+            .veto_spec_range
+            .push(frame.feb.veto_spec_range as u8);
         out.headers.channel_no.push(frame.feb.channel_no);
         out.headers.adc_output.push(frame.feb.adc_output);
         out.headers.cmd_1sec.push(frame.feb.cmd_1sec);
         out.headers.veto_count.push(frame.feb.veto_count);
         out.headers.alpha_count.push(frame.feb.alpha_count);
-        out.headers.czt_count_lt_uld.push(frame.feb.czt_count_lt_uld);
-        out.headers.czt_count_gt_uld.push(frame.feb.czt_count_gt_uld);
+        out.headers
+            .czt_count_lt_uld
+            .push(frame.feb.czt_count_lt_uld);
+        out.headers
+            .czt_count_gt_uld
+            .push(frame.feb.czt_count_gt_uld);
         out.headers.czt_data_read.push(frame.feb.czt_data_read);
 
         // Skip non-event frames for event decoding
@@ -528,7 +539,10 @@ where
                     if pkt.hbt_data.len() <= feb_veto_size {
                         (0, 0)
                     } else {
-                        (feb_veto_size, (pkt.hbt_data.len() - feb_veto_size) / eventsize)
+                        (
+                            feb_veto_size,
+                            (pkt.hbt_data.len() - feb_veto_size) / eventsize,
+                        )
                     }
                 } else {
                     (0, pkt.hbt_data.len() / eventsize)
@@ -550,7 +564,11 @@ where
                             let pixid = ((pkt.hbt_data[idx + 2] >> 8) & 0xFF) as u8;
                             let veto = (pkt.hbt_data[idx + 2] >> 1) & 0x7F;
                             let alpha = (pkt.hbt_data[idx + 2] & 0x1) as u8;
-                            let q = if pkt.quad_id >= 0 { pkt.quad_id as u8 } else { quad_id };
+                            let q = if pkt.quad_id >= 0 {
+                                pkt.quad_id as u8
+                            } else {
+                                quad_id
+                            };
                             let (detx, dety) = detid_pixid_to_detxy(q, detid, pixid);
 
                             out.events.time.push(tct_convert(cztseccnt));
@@ -567,7 +585,11 @@ where
                             // On-board bunch report spanning 3 consecutive 3-word records.
                             // Buffered locally in `pending` and committed atomically on record 2
                             // so a frame ending mid-bunch can never desynchronize event columns.
-                            let q = if pkt.quad_id >= 0 { pkt.quad_id as u8 } else { quad_id };
+                            let q = if pkt.quad_id >= 0 {
+                                pkt.quad_id as u8
+                            } else {
+                                quad_id
+                            };
                             if nframe_bunch == 0 {
                                 pending.time_dfs = (pkt.hbt_data[idx] & 0x0001) as u8;
                                 pending.time_dsl = ((pkt.hbt_data[idx] >> 1) & 0x3F) as u8;
@@ -636,7 +658,8 @@ where
                                 let r2_pixid = ((pkt.hbt_data[idx + 2] >> 8) & 0xFF) as u8;
                                 let r2_veto = (pkt.hbt_data[idx + 2] >> 1) & 0x7F;
                                 let r2_alpha = (pkt.hbt_data[idx + 2] & 0x1) as u8;
-                                let (r2_detx, r2_dety) = detid_pixid_to_detxy(q, r2_detid, r2_pixid);
+                                let (r2_detx, r2_dety) =
+                                    detid_pixid_to_detxy(q, r2_detid, r2_pixid);
 
                                 // Atomically commit all 3 bunch events + 1 bunch table row
                                 out.bunches.time.push(pending.t2_ut);
@@ -706,7 +729,11 @@ where
                         let pixid = ((pkt.hbt_data[idx + 1] >> 6) & 0xFF) as u8;
                         let veto = (pkt.hbt_data[idx + 1] >> 5) & 0x1;
                         let alpha = ((pkt.hbt_data[idx + 1] >> 4) & 0x1) as u8;
-                        let q = if pkt.quad_id >= 0 { pkt.quad_id as u8 } else { quad_id };
+                        let q = if pkt.quad_id >= 0 {
+                            pkt.quad_id as u8
+                        } else {
+                            quad_id
+                        };
                         let (detx, dety) = detid_pixid_to_detxy(q, detid, pixid);
 
                         out.events.time.push(tct_convert(cztseccnt));
@@ -741,14 +768,20 @@ where
             out.veto_spec.veto_spec.push(vspec);
             out.veto_spec.cztseccnt.push(frame_sec);
             out.veto_spec.time.push(frame_time);
-            out.veto_spec
-                .quad_id
-                .push(if frame.quad_id >= 0 { frame.quad_id as u8 } else { quad_id });
+            out.veto_spec.quad_id.push(if frame.quad_id >= 0 {
+                frame.quad_id as u8
+            } else {
+                quad_id
+            });
         }
 
         // Extract SSM Data & Temperature (`dataID in 8..=11`)
         if (8..=11).contains(&frame.data_id) {
-            let q = if frame.quad_id >= 0 { frame.quad_id as u8 } else { quad_id };
+            let q = if frame.quad_id >= 0 {
+                frame.quad_id as u8
+            } else {
+                quad_id
+            };
             if frame.packets.len() == 2 {
                 let p0 = &frame.packets[0].hbt_data;
                 let p1 = &frame.packets[1].hbt_data;

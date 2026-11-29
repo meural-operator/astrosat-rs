@@ -130,7 +130,17 @@ pub fn run_timing(params: &TimingParams) -> Result<TimingResult> {
 
     let trials: Vec<TimingTrial> = freqs
         .par_iter()
-        .map(|&f| evaluate_trial(&times, epoch, f, params.fdot, params.fddot, params.harmonics, params.nbins))
+        .map(|&f| {
+            evaluate_trial(
+                &times,
+                epoch,
+                f,
+                params.fdot,
+                params.fddot,
+                params.harmonics,
+                params.nbins,
+            )
+        })
         .collect();
 
     let best = trials
@@ -150,7 +160,13 @@ pub fn run_timing(params: &TimingParams) -> Result<TimingResult> {
     let mean_c = (times.len() as f64) / (params.nbins as f64);
     let profile_normalized: Vec<f64> = profile_counts
         .iter()
-        .map(|&c| if mean_c > 0.0 { (c as f64) / mean_c } else { 0.0 })
+        .map(|&c| {
+            if mean_c > 0.0 {
+                (c as f64) / mean_c
+            } else {
+                0.0
+            }
+        })
         .collect();
 
     let var_norm = profile_normalized
@@ -237,7 +253,9 @@ fn build_frequency_grid(params: &TimingParams, t_span_sec: f64) -> Result<Vec<f6
             1.0 / p
         }
         (None, None) => {
-            bail!("Provide --freq <Hz>, --period <sec>, or --freq-min/--freq-max for timing search.");
+            bail!(
+                "Provide --freq <Hz>, --period <sec>, or --freq-min/--freq-max for timing search."
+            );
         }
     };
     if !center_f.is_finite() || center_f <= 0.0 {
@@ -611,7 +629,10 @@ mod tests {
     fn z2_fap_never_produces_nan_on_large_z2_and_high_harmonics() {
         for (z2, n) in [(55_000.0, 2), (55_000.0, 500), (1e9, 1000), (1e-12, 1)] {
             let fap = z2_fap(z2, n);
-            assert!(fap.is_finite() && (0.0..=1.0).contains(&fap), "z2={z2}, n={n}, fap={fap}");
+            assert!(
+                fap.is_finite() && (0.0..=1.0).contains(&fap),
+                "z2={z2}, n={n}, fap={fap}"
+            );
         }
         assert!(fap_to_sigma(0.0).is_finite());
         assert!((fap_to_sigma(0.4) - 0.253347).abs() < 1e-4);

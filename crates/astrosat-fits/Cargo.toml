@@ -2,15 +2,19 @@
 name = "astrosat-fits"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description.workspace = true
+readme.workspace = true
+description = "Pure-Rust zero-copy FITS 4.0, HIERARCH, gzip, CHECKSUM/DATASUM, and OGIP product engine"
 keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
 memmap2.workspace = true
+flate2.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

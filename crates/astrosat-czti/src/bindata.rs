@@ -6,9 +6,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{CztiError, Result};
 use crate::evtencor::{secular_gain_drift_factor, QuadGainCorCaldb, WichmannHillRng};
+pub use crate::types::COLLIMATOR_CUTOFF_DEG;
 use crate::types::{
     detid_pixid_to_detxy, BadpixTable, GtiType, QuadEvents, QuadLivetime, MASK_HEIGHT_MM,
-    MAX_FOV_DEG, NUM_DET_PER_QUAD, PI_CHANNELS, PIXELS_PER_QUAD, QUAD_DIM,
+    MAX_FOV_DEG, NUM_DET_PER_QUAD, PIXELS_PER_QUAD, PI_CHANNELS, QUAD_DIM,
 };
 
 /// Oversampled compressed mask dimensions (`cztbindata.h`).
@@ -73,12 +74,12 @@ pub const DETWISE_TY_SHIFT: [[f64; 16]; 4] = [
         -0.065, -0.020, -0.020, 0.070, -0.020,
     ],
     [
-        0.230, 0.170, 0.120, 0.180, 0.180, 0.200, 0.170, 0.182, 0.175, 0.195, 0.200, 0.195,
-        0.200, 0.155, 0.190, 0.170,
+        0.230, 0.170, 0.120, 0.180, 0.180, 0.200, 0.170, 0.182, 0.175, 0.195, 0.200, 0.195, 0.200,
+        0.155, 0.190, 0.170,
     ],
     [
-        0.230, 0.200, 0.220, 0.165, 0.140, 0.180, 0.190, 0.170, 0.195, 0.165, 0.130, 0.150,
-        0.135, 0.140, 0.120, 0.110,
+        0.230, 0.200, 0.220, 0.165, 0.140, 0.180, 0.190, 0.170, 0.195, 0.165, 0.130, 0.150, 0.135,
+        0.140, 0.120, 0.110,
     ],
 ];
 
@@ -372,6 +373,45 @@ pub fn validate_fov(tx_deg: f64, ty_deg: f64) -> Result<()> {
         });
     }
     Ok(())
+}
+
+/// Detect whether camera angles `(avg_tx_deg, avg_ty_deg)` or ray-traced `open_frac` /
+/// `renorm_weights` hit the geometric collimator zero-weight cutoff (`4.89° < |tx|, |ty| <= 5.8°`,
+/// or all-zero `open_frac`), or whether `renorm_weights` collapsed to all-zero on-axis due to
+/// insufficient active detector pixels / badpix when mask weighting or response generation is active
+/// within the FOV.
+pub fn check_collimator_zero_weight_cutoff(
+    quad_id: usize,
+    avg_tx_deg: f64,
+    avg_ty_deg: f64,
+    open_frac: &[f32],
+    renorm_weights: Option<&RenormalizedMaskWeights>,
+    mask_weight_or_resp_active: bool,
+) -> Option<String> {
+    if !mask_weight_or_resp_active {
+        return None;
+    }
+    let beyond_cutoff = (avg_tx_deg.is_finite()
+        && avg_tx_deg.abs() > COLLIMATOR_CUTOFF_DEG
+        && avg_tx_deg.abs() <= MAX_FOV_DEG)
+        || (avg_ty_deg.is_finite()
+            && avg_ty_deg.abs() > COLLIMATOR_CUTOFF_DEG
+            && avg_ty_deg.abs() <= MAX_FOV_DEG);
+    let zero_open_frac = !open_frac.is_empty() && open_frac.iter().all(|&f| f <= 0.0);
+    let zero_weights = renorm_weights
+        .is_some_and(|mw| !mw.weights_512.is_empty() && mw.weights_512.iter().all(|&w| w == 0.0));
+
+    if beyond_cutoff || zero_open_frac {
+        Some(format!(
+            "Q{quad_id}: source camera position (tx={avg_tx_deg:.3} deg, ty={avg_ty_deg:.3} deg) hits geometric collimator zero-weight cutoff (>{COLLIMATOR_CUTOFF_DEG:.2} deg; FOV limit {MAX_FOV_DEG:.1} deg) — coded-mask open_fraction/weights are all zero"
+        ))
+    } else if zero_weights {
+        Some(format!(
+            "Q{quad_id}: mask weights are all zero at (tx={avg_tx_deg:.3} deg, ty={avg_ty_deg:.3} deg) despite non-zero collimator open fraction (insufficient active detector pixels / badpix)"
+        ))
+    } else {
+        None
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -871,7 +911,11 @@ pub fn bindata_quad(
                     .copied()
                     .unwrap_or(0.0) as f64;
                 if let (Some(of), Some(wt)) = (&mut evt_open_frac, &mut evt_weight) {
-                    of[i] = mw.open_frac.get(detx + dety * QUAD_DIM).copied().unwrap_or(0.0);
+                    of[i] = mw
+                        .open_frac
+                        .get(detx + dety * QUAD_DIM)
+                        .copied()
+                        .unwrap_or(0.0);
                     wt[i] = pix_w as f32;
                 }
                 (lld_ok && uld_ok, pix_w)
@@ -891,7 +935,11 @@ pub fn bindata_quad(
         sum_wc[pi_u] += w;
         sum_w2c[pi_u] += w * w;
 
-        if pi_u >= pistart && pi_u <= piend && events.time[i].is_finite() && events.time[i] >= lc_start_t {
+        if pi_u >= pistart
+            && pi_u <= piend
+            && events.time[i].is_finite()
+            && events.time[i] >= lc_start_t
+        {
             let tbin = ((events.time[i] - lc_start_t) / time_binsize) as usize;
             if tbin < n_lcbins {
                 lc_counts[tbin] += w;
@@ -904,8 +952,11 @@ pub fn bindata_quad(
     let channel: Vec<i32> = (0..PI_CHANNELS as i32).collect();
     let counts: Vec<f32> = sum_wc.iter().map(|&v| v as f32).collect();
     let stat_err: Vec<f32> = sum_w2c.iter().map(|&v| v.sqrt() as f32).collect();
-    let (quality, grouping) =
-        compute_spectrum_quality_and_grouping(&counts, &stat_err, cfg.do_grouping && cfg.mask_weight);
+    let (quality, grouping) = compute_spectrum_quality_and_grouping(
+        &counts,
+        &stat_err,
+        cfg.do_grouping && cfg.mask_weight,
+    );
 
     let spec = CztiSpectrum {
         quad_id: Some(events.quad_id),
@@ -940,10 +991,9 @@ pub fn bindata_quad(
             && (rem < 1e-4 || (frac_binsize - rem).abs() < 1e-4)
         {
             let bin_ratio = (time_binsize / frac_binsize).round().max(1.0) as isize;
-            let fr_startbin =
-                ((lc_start_t - livetime.time[0] - 0.5 * frac_binsize) / frac_binsize).round()
-                    as isize
-                    + 1;
+            let fr_startbin = ((lc_start_t - livetime.time[0] - 0.5 * frac_binsize) / frac_binsize)
+                .round() as isize
+                + 1;
             if fr_startbin >= 0 {
                 let nlv = livetime.fracexp.len() as isize;
                 for (k, fe) in fracexp.iter_mut().enumerate() {

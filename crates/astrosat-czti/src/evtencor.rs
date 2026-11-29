@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::types::{QuadEvents, GAIN_DRIFT_EPOCH_SEC, PI_CHANNELS, PIXELS_PER_QUAD};
+use crate::types::{QuadEvents, GAIN_DRIFT_EPOCH_SEC, PIXELS_PER_QUAD, PI_CHANNELS};
 
 /// Configuration for `cztevtencor`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -75,9 +75,8 @@ impl WichmannHillRng {
         self.ix = (171 * self.ix) % 30269;
         self.iy = (172 * self.iy) % 30307;
         self.iz = (170 * self.iz) % 30319;
-        let temp = (self.ix as f64) / 30269.0
-            + (self.iy as f64) / 30307.0
-            + (self.iz as f64) / 30319.0;
+        let temp =
+            (self.ix as f64) / 30269.0 + (self.iy as f64) / 30307.0 + (self.iz as f64) / 30319.0;
         temp - temp.floor()
     }
 }

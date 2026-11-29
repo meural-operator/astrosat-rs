@@ -1,5 +1,6 @@
 //! `astrosat validate <fits>` — built-in FITS 4.0 + CHECKSUM/DATASUM + OGIP schema validator.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use astrosat_fits::{validate_ogip, FitsFile, HduKind, IssueSeverity, FITS_BLOCK_SIZE};
@@ -64,15 +65,24 @@ fn validate_single_file(path: &Path, strict: bool) -> FileValidation {
                     severity: "error".to_string(),
                     message: "FITS file is empty (0 bytes)".to_string(),
                 });
-            } else if !meta.len().is_multiple_of(FITS_BLOCK_SIZE as u64) {
-                findings.push(ValidationFinding {
-                    hdu_index: 0,
-                    severity: "error".to_string(),
-                    message: format!(
-                        "FITS file size ({} bytes) is not a multiple of 2880 bytes",
-                        meta.len()
-                    ),
-                });
+            } else {
+                let mut is_gzip = false;
+                if let Ok(mut f) = std::fs::File::open(path) {
+                    let mut magic = [0u8; 2];
+                    if f.read_exact(&mut magic).is_ok() && magic == [0x1F, 0x8B] {
+                        is_gzip = true;
+                    }
+                }
+                if !is_gzip && !meta.len().is_multiple_of(FITS_BLOCK_SIZE as u64) {
+                    findings.push(ValidationFinding {
+                        hdu_index: 0,
+                        severity: "error".to_string(),
+                        message: format!(
+                            "FITS file size ({} bytes) is not a multiple of 2880 bytes",
+                            meta.len()
+                        ),
+                    });
+                }
             }
         }
         Err(e) => {
@@ -96,6 +106,17 @@ fn validate_single_file(path: &Path, strict: bool) -> FileValidation {
             return finalize_validation(path, 0, findings, strict);
         }
     };
+
+    if fits.is_compressed() && !fits.total_bytes().is_multiple_of(FITS_BLOCK_SIZE) {
+        findings.push(ValidationFinding {
+            hdu_index: 0,
+            severity: "error".to_string(),
+            message: format!(
+                "Decompressed FITS stream size ({} bytes) is not a multiple of 2880 bytes",
+                fits.total_bytes()
+            ),
+        });
+    }
 
     // 1. OGIP + CHECKSUM/DATASUM validator from `astrosat-fits`.
     for issue in validate_ogip(&fits) {
@@ -203,8 +224,10 @@ fn validate_single_file(path: &Path, strict: bool) -> FileValidation {
                         }
                     }
                 } else if ext == "ORBIT" {
-                    let has_pos = bt.column_index("X").is_some() || bt.column_index("POS_X").is_some();
-                    let has_vel = bt.column_index("VX").is_some() || bt.column_index("VEL_X").is_some();
+                    let has_pos =
+                        bt.column_index("X").is_some() || bt.column_index("POS_X").is_some();
+                    let has_vel =
+                        bt.column_index("VX").is_some() || bt.column_index("VEL_X").is_some();
                     if bt.column_index("TIME").is_none() || !has_pos || !has_vel {
                         findings.push(ValidationFinding {
                             hdu_index: idx,

@@ -25,7 +25,11 @@ fn synthetic_leo_orbit() -> anyhow::Result<OrbitTable> {
         let dt = (i as f64) * 6.0;
         let phi = omega * dt + 0.1 * PI;
         times.push(t0 + dt);
-        pos_km.push([r_km * phi.cos(), r_km * phi.sin(), 120.0 * (2.0 * phi).sin()]);
+        pos_km.push([
+            r_km * phi.cos(),
+            r_km * phi.sin(),
+            120.0 * (2.0 * phi).sin(),
+        ]);
         vel_kms.push([
             -v_kms * phi.sin(),
             v_kms * phi.cos(),
@@ -65,9 +69,7 @@ pub fn bench_bary_synth(
             Ok(RunOutcome {
                 events_processed: tdb.len(),
                 bytes_processed: tdb.len() * std::mem::size_of::<f64>() * 2,
-                notes: format!(
-                    "analytical ephem, TDB span=[{first:.3}, {last:.3}]"
-                ),
+                notes: format!("analytical ephem, TDB span=[{first:.3}, {last:.3}]"),
             })
         },
     )
@@ -105,8 +107,7 @@ pub fn bench_bary_fits_real(
         threads,
         iterations,
         || {
-            let summary =
-                barycenter_fits(evt_fits, &out_path, orb_fits, ra_deg, dec_deg, &opts)?;
+            let summary = barycenter_fits(evt_fits, &out_path, orb_fits, ra_deg, dec_deg, &opts)?;
             let out_bytes = fs::metadata(&out_path)?.len() as usize;
             Ok(RunOutcome {
                 events_processed: summary.events_corrected,

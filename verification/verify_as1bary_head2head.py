@@ -5,7 +5,7 @@ Crab pulsar timing), B3 (2016-12-31 -> 2017-01-01 leap-second crossing), and B4 
 edge cases: solar conjunction Shapiro delay, FK5->ICRS c200to405, TIMEZERO != 0, ecliptic pole vs plane,
 and exact jd == jd_end ephemeris boundary).
 
-All outputs and temp artifacts are written strictly under D:\\ISRO\\.tmp\\bary_verify (WSL /mnt/d/ISRO/.tmp/bary_verify).
+All outputs and temp artifacts are written under `$ASTROSAT_WORK_DIR/bary_verify` (or system temp).
 """
 from __future__ import annotations
 
@@ -13,9 +13,11 @@ import argparse
 import json
 import math
 import os
+import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -25,29 +27,6 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fits_reader import read_fits
 from check_crab_timing import search_crab
-
-ISRO_WIN = Path(r"d:\ISRO")
-ISRO_WSL = "/mnt/d/ISRO"
-TMP_WIN = ISRO_WIN / ".tmp" / "bary_verify"
-TMP_WSL = f"{ISRO_WSL}/.tmp/bary_verify"
-
-ASTROSAT_BIN_WSL = f"{ISRO_WSL}/target/release/astrosat"
-AS1BARY_BIN_WSL = f"{ISRO_WSL}/.tmp/legacy_bins/as1bary/as1bary"
-TIMING_DIR_WSL = f"{ISRO_WSL}/.tmp/legacy_bins/as1bary/timing_dir"
-
-DE405_BIN_WSL = f"{ISRO_WSL}/data/ephem/lnxp1600p2200.405"
-JPLEPH_405_WSL = f"{ISRO_WSL}/data/ephem/JPLEPH.405"
-JPLEPH_200_WSL = f"{ISRO_WSL}/data/ephem/JPLEPH.200"
-
-CZTI_EVT_WSL = f"{ISRO_WSL}/data/sample/czti/czti_sample_data/20160331_T01_112T01_9000000406_level2/modeM0/AS1T01_112T01_9000000406czt_level2_quad_clean.evt"
-CZTI_ORB_AUX1_WSL = f"{ISRO_WSL}/data/sample/czti/czti_sample_data/20160331_T01_112T01_9000000406_level1/aux/aux1/AS1T01_112T01_9000000406czt_level1.orb"
-CZTI_ORB_ARCH_WSL = f"{ISRO_WSL}/data/sample/czti_orb/AS1T01_112T01_9000000406czt_level1.orb"
-
-LAXPC_FMTB_WSL = f"{ISRO_WSL}/.tmp/verify_run/laxpc/lxp1level2.evn"
-LAXPC_FMTA_WSL = f"{ISRO_WSL}/.tmp/verify_run/laxpc/level2.event.fits"
-LAXPC_ORB_MKF_WSL = f"{ISRO_WSL}/.tmp/verify_run/laxpc/AstroSat.orb"
-LAXPC_ORB_L2_WSL = f"{ISRO_WSL}/data/sample/laxpc_l2/20160107_G02_010T01_9000000252_level2/laxpc/01509/aux/aux1/AS1G02_010T01_9000000252lxp_level2.orb"
-
 
 def win_to_wsl(p: Path) -> str:
     s = str(p.resolve())
@@ -64,10 +43,44 @@ def wsl_to_win(p: str) -> Path:
     return Path(p)
 
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DATA_ROOT = Path(os.environ.get("ASTROSAT_TEST_DATA", str(REPO_ROOT / "data")))
+WORK_ROOT = Path(os.environ.get("ASTROSAT_WORK_DIR") or os.environ.get("TMPDIR") or tempfile.gettempdir())
+TARGET_DIR = Path(os.environ.get("CARGO_TARGET_DIR", str(REPO_ROOT / "target")))
+
+ISRO_WIN = REPO_ROOT
+ISRO_WSL = win_to_wsl(REPO_ROOT) if os.name == "nt" else str(REPO_ROOT)
+TMP_WIN = WORK_ROOT / "bary_verify"
+TMP_WSL = win_to_wsl(TMP_WIN) if os.name == "nt" else str(TMP_WIN)
+
+ASTROSAT_BIN_WSL = os.environ.get("ASTROSAT_BIN", str(TARGET_DIR / "release" / "astrosat"))
+AS1BARY_BIN_WSL = os.environ.get("AS1BARY_BIN", str(WORK_ROOT / "legacy_bins" / "as1bary" / "as1bary"))
+TIMING_DIR_WSL = os.environ.get("TIMING_DIR", str(WORK_ROOT / "legacy_bins" / "as1bary" / "timing_dir"))
+
+DE405_BIN_WSL = str(DATA_ROOT / "ephem" / "lnxp1600p2200.405")
+JPLEPH_405_WSL = str(DATA_ROOT / "ephem" / "JPLEPH.405")
+JPLEPH_200_WSL = str(DATA_ROOT / "ephem" / "JPLEPH.200")
+
+CZTI_EVT_WSL = str(DATA_ROOT / "sample" / "czti" / "czti_sample_data" / "20160331_T01_112T01_9000000406_level2" / "modeM0" / "AS1T01_112T01_9000000406czt_level2_quad_clean.evt")
+CZTI_ORB_AUX1_WSL = str(DATA_ROOT / "sample" / "czti" / "czti_sample_data" / "20160331_T01_112T01_9000000406_level1" / "aux" / "aux1" / "AS1T01_112T01_9000000406czt_level1.orb")
+CZTI_ORB_ARCH_WSL = str(DATA_ROOT / "sample" / "czti_orb" / "AS1T01_112T01_9000000406czt_level1.orb")
+
+LAXPC_FMTB_WSL = str(WORK_ROOT / "verify_run" / "laxpc" / "lxp1level2.evn")
+LAXPC_FMTA_WSL = str(WORK_ROOT / "verify_run" / "laxpc" / "level2.event.fits")
+LAXPC_ORB_MKF_WSL = str(WORK_ROOT / "verify_run" / "laxpc" / "AstroSat.orb")
+LAXPC_ORB_L2_WSL = str(DATA_ROOT / "sample" / "laxpc_l2" / "20160107_G02_010T01_9000000252_level2" / "laxpc" / "01509" / "aux" / "aux1" / "AS1G02_010T01_9000000252lxp_level2.orb")
+
+
 def run_wsl(cmd: str, check: bool = True) -> subprocess.CompletedProcess:
-    full = f"source {ISRO_WSL}/scripts/env.sh && {cmd}"
+    env_sh = REPO_ROOT / "scripts" / "env.sh"
+    if env_sh.is_file():
+        env_wsl = win_to_wsl(env_sh) if os.name == "nt" else str(env_sh)
+        full = f"source {env_wsl} && {cmd}"
+    else:
+        full = cmd
+    runner = ["wsl", "bash", "-lc", full] if os.name == "nt" else ["bash", "-lc", full]
     res = subprocess.run(
-        ["wsl", "bash", "-lc", full],
+        runner,
         capture_output=True,
         text=True,
     )

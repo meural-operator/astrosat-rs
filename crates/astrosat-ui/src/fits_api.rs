@@ -1,7 +1,7 @@
 //! FITS Inspector (`GET /api/inspect`) and OGIP/FITS 4.0 Validator (`GET /api/validate`).
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use astrosat_core::time::astrosat_utc_to_iso8601;
 use astrosat_fits::{
@@ -123,13 +123,17 @@ pub struct InspectResponse {
 pub fn handle_inspect(
     params: &HashMap<String, String>,
     data_dir: &Path,
+    allowed_dirs: &[PathBuf],
 ) -> ApiResult<InspectResponse> {
     let raw_path = query_required(params, "path")?;
-    let path = resolve_existing_file(raw_path, data_dir)?;
+    let path = resolve_existing_file(raw_path, data_dir, allowed_dirs)?;
     let full_scan = query_bool(params, "full", false)?;
     let offset = query_usize(params, "offset", 0)?;
     let limit = query_usize(params, "limit", 50)?.min(500);
-    let hdu_param = params.get("hdu").map(|s| s.trim()).filter(|s| !s.is_empty());
+    let hdu_param = params
+        .get("hdu")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
 
     let meta = std::fs::metadata(&path)
         .map_err(|e| ApiError::bad_request(format!("failed to stat {}: {e}", path.display())))?;
@@ -428,7 +432,13 @@ fn hdu_kind_name(k: &HduKind) -> String {
 
 fn format_card_value(v: &CardValue) -> String {
     match v {
-        CardValue::Logical(b) => if *b { "T".to_string() } else { "F".to_string() },
+        CardValue::Logical(b) => {
+            if *b {
+                "T".to_string()
+            } else {
+                "F".to_string()
+            }
+        }
         CardValue::Integer(i) => i.to_string(),
         CardValue::Float(f) => {
             if f.is_finite() {
@@ -495,24 +505,28 @@ fn decode_cell_json(bytes: &[u8], spec: &ColumnSpec) -> Value {
     for i in 0..show {
         let off = i * elem_sz;
         if off + elem_sz <= bytes.len() {
-            let v = decode_scalar_elem(&bytes[off..off + elem_sz], spec.col_type, scaled, tscal, tzero);
+            let v = decode_scalar_elem(
+                &bytes[off..off + elem_sz],
+                spec.col_type,
+                scaled,
+                tscal,
+                tzero,
+            );
             parts.push(v.to_string());
         }
     }
     if spec.repeat > max_show {
-        Value::String(format!("[{}, ... ({} elems)]", parts.join(", "), spec.repeat))
+        Value::String(format!(
+            "[{}, ... ({} elems)]",
+            parts.join(", "),
+            spec.repeat
+        ))
     } else {
         Value::String(format!("[{}]", parts.join(", ")))
     }
 }
 
-fn decode_scalar_elem(
-    b: &[u8],
-    ty: ColumnType,
-    scaled: bool,
-    tscal: f64,
-    tzero: f64,
-) -> Value {
+fn decode_scalar_elem(b: &[u8], ty: ColumnType, scaled: bool, tscal: f64, tzero: f64) -> Value {
     let f64_to_val = |v: f64| -> Value {
         if v.is_finite() {
             serde_json::Number::from_f64(v)
@@ -614,9 +628,10 @@ pub struct ValidateResponse {
 pub fn handle_validate(
     params: &HashMap<String, String>,
     data_dir: &Path,
+    allowed_dirs: &[PathBuf],
 ) -> ApiResult<ValidateResponse> {
     let raw_path = query_required(params, "path")?;
-    let path = resolve_existing_file(raw_path, data_dir)?;
+    let path = resolve_existing_file(raw_path, data_dir, allowed_dirs)?;
     let strict = query_bool(params, "strict", true)?;
 
     let mut findings = Vec::new();
@@ -629,15 +644,25 @@ pub fn handle_validate(
             severity: "error".into(),
             message: "FITS file is empty (0 bytes)".into(),
         });
-    } else if !meta.len().is_multiple_of(FITS_BLOCK_SIZE as u64) {
-        findings.push(ValidationFinding {
-            hdu_index: 0,
-            severity: "error".into(),
-            message: format!(
-                "FITS file size ({} bytes) is not a multiple of 2880 bytes",
-                meta.len()
-            ),
-        });
+    } else {
+        let mut is_gzip = false;
+        if let Ok(mut f) = std::fs::File::open(&path) {
+            use std::io::Read as _;
+            let mut magic = [0u8; 2];
+            if f.read_exact(&mut magic).is_ok() && magic == [0x1F, 0x8B] {
+                is_gzip = true;
+            }
+        }
+        if !is_gzip && !meta.len().is_multiple_of(FITS_BLOCK_SIZE as u64) {
+            findings.push(ValidationFinding {
+                hdu_index: 0,
+                severity: "error".into(),
+                message: format!(
+                    "FITS file size ({} bytes) is not a multiple of 2880 bytes",
+                    meta.len()
+                ),
+            });
+        }
     }
 
     let fits = match FitsFile::open(&path) {
@@ -651,6 +676,17 @@ pub fn handle_validate(
             return Ok(finalize_validation(&path, 0, findings, strict));
         }
     };
+
+    if fits.is_compressed() && !fits.total_bytes().is_multiple_of(FITS_BLOCK_SIZE) {
+        findings.push(ValidationFinding {
+            hdu_index: 0,
+            severity: "error".into(),
+            message: format!(
+                "Decompressed FITS stream size ({} bytes) is not a multiple of 2880 bytes",
+                fits.total_bytes()
+            ),
+        });
+    }
 
     for issue in validate_ogip(&fits) {
         findings.push(ValidationFinding {
@@ -739,9 +775,7 @@ pub fn handle_validate(
                                 findings.push(ValidationFinding {
                                     hdu_index: idx,
                                     severity: "error".into(),
-                                    message: format!(
-                                        "GTI row {r} has invalid interval [{a}, {b}]"
-                                    ),
+                                    message: format!("GTI row {r} has invalid interval [{a}, {b}]"),
                                 });
                             } else {
                                 if a < prev_stop {

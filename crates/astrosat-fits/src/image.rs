@@ -73,9 +73,14 @@ impl<'a> ImageRef<'a> {
         let num_pixels = if shape.is_empty() {
             0usize
         } else {
-            shape.iter().try_fold(1usize, |acc, &d| acc.checked_mul(d)).ok_or_else(|| {
-                FitsError::OutOfBounds(format!("image pixel count overflow for shape {shape:?}"))
-            })?
+            shape
+                .iter()
+                .try_fold(1usize, |acc, &d| acc.checked_mul(d))
+                .ok_or_else(|| {
+                    FitsError::OutOfBounds(format!(
+                        "image pixel count overflow for shape {shape:?}"
+                    ))
+                })?
         };
         let need_bytes = num_pixels.checked_mul(bitpix.byte_size()).ok_or_else(|| {
             FitsError::OutOfBounds(format!("image byte size overflow for shape {shape:?}"))
@@ -163,7 +168,11 @@ impl<'a> ImageRef<'a> {
                 .iter()
                 .map(|&b| {
                     let v = b as f64;
-                    if scaled { bscale * v + bzero } else { v }
+                    if scaled {
+                        bscale * v + bzero
+                    } else {
+                        v
+                    }
                 })
                 .collect(),
             Bitpix::I16 => raw
@@ -172,7 +181,11 @@ impl<'a> ImageRef<'a> {
                 .iter()
                 .map(|&c| {
                     let v = i16::from_be_bytes(c) as f64;
-                    if scaled { bscale * v + bzero } else { v }
+                    if scaled {
+                        bscale * v + bzero
+                    } else {
+                        v
+                    }
                 })
                 .collect(),
             Bitpix::I32 => raw
@@ -181,7 +194,11 @@ impl<'a> ImageRef<'a> {
                 .iter()
                 .map(|&c| {
                     let v = i32::from_be_bytes(c) as f64;
-                    if scaled { bscale * v + bzero } else { v }
+                    if scaled {
+                        bscale * v + bzero
+                    } else {
+                        v
+                    }
                 })
                 .collect(),
             Bitpix::I64 => raw
@@ -190,7 +207,11 @@ impl<'a> ImageRef<'a> {
                 .iter()
                 .map(|&c| {
                     let v = i64::from_be_bytes(c) as f64;
-                    if scaled { bscale * v + bzero } else { v }
+                    if scaled {
+                        bscale * v + bzero
+                    } else {
+                        v
+                    }
                 })
                 .collect(),
             Bitpix::F32 => raw
@@ -199,7 +220,11 @@ impl<'a> ImageRef<'a> {
                 .iter()
                 .map(|&c| {
                     let v = f32::from_be_bytes(c) as f64;
-                    if scaled { bscale * v + bzero } else { v }
+                    if scaled {
+                        bscale * v + bzero
+                    } else {
+                        v
+                    }
                 })
                 .collect(),
             Bitpix::F64 => raw
@@ -208,7 +233,11 @@ impl<'a> ImageRef<'a> {
                 .iter()
                 .map(|&c| {
                     let v = f64::from_be_bytes(c);
-                    if scaled { bscale * v + bzero } else { v }
+                    if scaled {
+                        bscale * v + bzero
+                    } else {
+                        v
+                    }
                 })
                 .collect(),
         };
@@ -417,10 +446,18 @@ impl ImageBuilder {
     pub fn build_primary(self) -> Hdu {
         let mut hdr = Header::new();
         hdr.set_bool("SIMPLE", true, "file does conform to FITS standard");
-        hdr.set_i64("BITPIX", self.bitpix.as_i64(), "number of bits per data pixel");
+        hdr.set_i64(
+            "BITPIX",
+            self.bitpix.as_i64(),
+            "number of bits per data pixel",
+        );
         hdr.set_i64("NAXIS", self.shape.len() as i64, "number of data axes");
         for (i, &dim) in self.shape.iter().enumerate() {
-            hdr.set_i64(&format!("NAXIS{}", i + 1), dim as i64, "length of data axis");
+            hdr.set_i64(
+                &format!("NAXIS{}", i + 1),
+                dim as i64,
+                "length of data axis",
+            );
         }
         hdr.set_bool("EXTEND", true, "FITS dataset may contain extensions");
         if let Some(bz) = self.bzero {
@@ -438,10 +475,18 @@ impl ImageBuilder {
     pub fn build_extension(self) -> Hdu {
         let mut hdr = Header::new();
         hdr.set_str("XTENSION", "IMAGE", "IMAGE extension");
-        hdr.set_i64("BITPIX", self.bitpix.as_i64(), "number of bits per data pixel");
+        hdr.set_i64(
+            "BITPIX",
+            self.bitpix.as_i64(),
+            "number of bits per data pixel",
+        );
         hdr.set_i64("NAXIS", self.shape.len() as i64, "number of data axes");
         for (i, &dim) in self.shape.iter().enumerate() {
-            hdr.set_i64(&format!("NAXIS{}", i + 1), dim as i64, "length of data axis");
+            hdr.set_i64(
+                &format!("NAXIS{}", i + 1),
+                dim as i64,
+                "length of data axis",
+            );
         }
         hdr.set_i64("PCOUNT", 0, "required keyword; must = 0");
         hdr.set_i64("GCOUNT", 1, "required keyword; must = 1");

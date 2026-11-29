@@ -8,7 +8,9 @@
 //! - Frame-end abort/truncation (`0xEE` or `na0 > 4`)
 //! - Internal frame gap detection (`>= 50 ms`) for exposure correction
 
-use crate::frames::{OrderedFrame, COARSE_TIME_MARKER, END_OF_FRAME_MARKER, FRAME_SYNC_BYTE, MODE_EA_BYTE};
+use crate::frames::{
+    OrderedFrame, COARSE_TIME_MARKER, END_OF_FRAME_MARKER, FRAME_SYNC_BYTE, MODE_EA_BYTE,
+};
 use crate::types::{EventFilter, LaxpcUnit, L1_FRAME_SIZE, STBG_CLOCK_HZ};
 use serde::{Deserialize, Serialize};
 
@@ -84,8 +86,7 @@ impl RawEaWord {
             Some((self.ic1, self.ia1, EventKind::Single))
         } else if (self.k1 == 1 || self.k2 == 1) && self.ia1 < 8 && self.ia2 < 8 {
             let pha = (self.ic1 + self.ic2).min(1023);
-            let anode = if self.k1 == 1
-                && (self.ic1 <= self.ic2 || (self.k2 == 0 && self.ic2 > 1))
+            let anode = if self.k1 == 1 && (self.ic1 <= self.ic2 || (self.k2 == 0 && self.ic2 > 1))
             {
                 self.ia2
             } else {
@@ -182,10 +183,7 @@ pub fn decode_ea_frame(
     if raw.len() < L1_FRAME_SIZE {
         return None;
     }
-    if raw[44] != FRAME_SYNC_BYTE
-        || raw[45] != unit.id()
-        || raw[46] != MODE_EA_BYTE
-        || raw[57] != 0
+    if raw[44] != FRAME_SYNC_BYTE || raw[45] != unit.id() || raw[46] != MODE_EA_BYTE || raw[57] != 0
     {
         return None;
     }
@@ -514,7 +512,11 @@ pub fn decode_ea_orbits(orbit_frames: &[Vec<OrderedFrame>], unit: LaxpcUnit) -> 
         large_gaps,
         non_monotonic_steps,
         total_valid_events,
-        t_ins_min: if t_ins_min.is_finite() { t_ins_min } else { 0.0 },
+        t_ins_min: if t_ins_min.is_finite() {
+            t_ins_min
+        } else {
+            0.0
+        },
         t_ins_max: tmax,
     }
 }

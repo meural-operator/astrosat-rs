@@ -83,8 +83,9 @@ impl QuadEffArea {
         };
         // Inclusive energy bin range matching `caldbHandler.cpp::EffArea::add_effarea` (`floor(eMin)-1 ..= floor(eMax)-1`)
         let b0 = (((emin - self.e_min) / step).floor().max(0.0) as usize).min(self.n_ebins - 1);
-        let b1_incl =
-            ((((emax - self.e_min) / step).floor().max(0.0) as usize).min(self.n_ebins - 1)).max(b0);
+        let b1_incl = ((((emax - self.e_min) / step).floor().max(0.0) as usize)
+            .min(self.n_ebins - 1))
+        .max(b0);
         let nb = (b1_incl - b0 + 1) as f32;
 
         let mut max_val = 0.0f32;

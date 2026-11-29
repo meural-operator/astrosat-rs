@@ -1,7 +1,15 @@
 //! AstroSat mission time system (`MJDREFI = 55197`), embedded `tai-utc.dat` leap-second table,
 //! UTC -> TAI -> TT -> TDB conversions, and Fairhead & Bretagnon (1990) Einstein term (`TDB - TT`).
 
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+use std::sync::Arc;
+
+use astrosat_fits::{CardValue, FitsFile, HduKind, Header};
 use chrono::{Duration, NaiveDate, NaiveDateTime};
+
+use crate::error::{CoreError, Result};
 
 /// AstroSat reference MJD integer part (2010-01-01T00:00:00.000 UTC).
 pub const ASTROSAT_MJDREFI: i64 = 55197;
@@ -359,4 +367,286 @@ pub fn parse_date_to_mjd(date_str: &str) -> Option<f64> {
         return Some(diff.num_seconds() as f64 / 86_400.0);
     }
     None
+}
+
+/// One entry in an IERS `tai-utc.dat` or HEASARC `leapsec.fits` table.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LeapSecondEntry {
+    pub mjd_start: f64,
+    pub base_tai_minus_utc: f64,
+    pub mjd_offset: f64,
+    pub drift_s_per_day: f64,
+}
+
+impl LeapSecondEntry {
+    #[inline]
+    pub fn evaluate(&self, mjd_utc: f64) -> f64 {
+        self.base_tai_minus_utc + (mjd_utc - self.mjd_offset) * self.drift_s_per_day
+    }
+}
+
+/// Dynamically loadable `TAI - UTC` leap-second table (embedded IERS default, ASCII `tai-utc.dat`,
+/// or FITS `leapsec.fits`).
+#[derive(Debug, Clone)]
+pub struct LeapSecondTable(Arc<Vec<LeapSecondEntry>>);
+
+impl Default for LeapSecondTable {
+    fn default() -> Self {
+        Self::embedded()
+    }
+}
+
+impl LeapSecondTable {
+    /// Construct from the built-in IERS leap-second table (1972-01-01 through 2026+).
+    pub fn embedded() -> Self {
+        let entries: Vec<LeapSecondEntry> = LEAP_SECONDS_TABLE
+            .iter()
+            .map(|&(mjd_start, val)| LeapSecondEntry {
+                mjd_start,
+                base_tai_minus_utc: val,
+                mjd_offset: mjd_start,
+                drift_s_per_day: 0.0,
+            })
+            .collect();
+        Self(Arc::new(entries))
+    }
+
+    pub fn entries(&self) -> &[LeapSecondEntry] {
+        &self.0
+    }
+
+    /// Load a leap-second table from either an ASCII `tai-utc.dat` file or a FITS `leapsec.fits`
+    /// (plain or gzipped).
+    pub fn from_file(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        let mut head = [0u8; 9];
+        let n = {
+            let mut f = File::open(path)?;
+            f.read(&mut head)?
+        };
+        if (n >= 9 && &head[..9] == b"SIMPLE  =") || (n >= 2 && head[..2] == [0x1F, 0x8B]) {
+            let fits = FitsFile::open(path)?;
+            Self::from_fits(&fits)
+        } else {
+            let text = std::fs::read_to_string(path)?;
+            Self::from_tai_utc_str(&text)
+        }
+    }
+
+    /// Parse a HEASARC/FTOOLS `leapsec.fits` FITS table.
+    pub fn from_fits(fits: &FitsFile) -> Result<Self> {
+        let hdu = fits
+            .hdu_by_name("LEAPSECS")
+            .or_else(|_| fits.hdu_by_name("TAI_UTC"))
+            .or_else(|_| {
+                fits.iter_hdus()
+                    .find(|h| *h.kind() == HduKind::BinTable)
+                    .ok_or_else(|| {
+                        astrosat_fits::FitsError::HduNotFound(
+                            "no BinTable HDU found in leapsec FITS".into(),
+                        )
+                    })
+            })?;
+        let bt = hdu.as_bintable()?;
+        let mjds = bt.read_col_f64("MJD").map_err(|e| {
+            CoreError::InvalidInput(format!("leapsec FITS missing MJD column: {e}"))
+        })?;
+        if mjds.is_empty() {
+            return Err(CoreError::InvalidInput(
+                "leapsec FITS table has 0 rows".into(),
+            ));
+        }
+
+        let (raw_vals, is_incremental_hint) = if bt.column_spec("TAI_UTC").is_some() {
+            (bt.read_col_f64("TAI_UTC")?, false)
+        } else if bt.column_spec("LEAPSECS").is_some() {
+            (bt.read_col_f64("LEAPSECS")?, true)
+        } else {
+            return Err(CoreError::InvalidInput(
+                "leapsec FITS missing TAI_UTC or LEAPSECS column".into(),
+            ));
+        };
+
+        let mut pairs: Vec<(f64, f64)> = mjds.into_iter().zip(raw_vals).collect();
+        pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+        // Classify incremental vs absolute LEAPSECS AFTER sorting by MJD so unsorted tables
+        // still inspect the earliest chronological entry.
+        let is_incremental = is_incremental_hint
+            && pairs
+                .iter()
+                .find(|(m, v)| m.is_finite() && v.is_finite())
+                .map(|(_, v)| *v < 10.0)
+                .unwrap_or(false);
+
+        let mut entries = Vec::with_capacity(pairs.len());
+        let mut running = 10.0f64;
+        for (mjd_start, val) in pairs {
+            if !mjd_start.is_finite() || !val.is_finite() {
+                continue;
+            }
+            let tai_utc = if is_incremental {
+                running += val;
+                running
+            } else {
+                val
+            };
+            entries.push(LeapSecondEntry {
+                mjd_start,
+                base_tai_minus_utc: tai_utc,
+                mjd_offset: mjd_start,
+                drift_s_per_day: 0.0,
+            });
+        }
+        if entries.is_empty() {
+            return Err(CoreError::InvalidInput(
+                "leapsec FITS yielded no valid entries".into(),
+            ));
+        }
+        Ok(Self(Arc::new(entries)))
+    }
+
+    /// Parse an IERS/USNO `tai-utc.dat` ASCII table.
+    pub fn from_tai_utc_str(text: &str) -> Result<Self> {
+        let mut entries = Vec::new();
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let upper = trimmed.to_ascii_uppercase();
+            let Some(jd_pos) = upper.find("=JD") else {
+                continue;
+            };
+            let after_jd = trimmed[jd_pos + 3..].trim_start();
+            let Some(jd_tok) = after_jd.split_whitespace().next() else {
+                continue;
+            };
+            let Ok(jd) = jd_tok.parse::<f64>() else {
+                continue;
+            };
+            let Some(tu_pos) = upper.find("TAI-UTC=") else {
+                continue;
+            };
+            let after_tu = trimmed[tu_pos + 8..].trim_start();
+            let Some(base_tok) = after_tu.split_whitespace().next() else {
+                continue;
+            };
+            let Ok(base) = base_tok.parse::<f64>() else {
+                continue;
+            };
+
+            let mjd_start = jd - JD_MINUS_MJD;
+            let mut mjd_offset = mjd_start;
+            let mut drift = 0.0f64;
+
+            if let Some(mjd_pos) = upper.find("(MJD") {
+                let after_mjd = &trimmed[mjd_pos + 4..];
+                if let Some(minus_pos) = after_mjd.find('-') {
+                    let after_minus = after_mjd[minus_pos + 1..].trim_start();
+                    if let Some(close_pos) = after_minus.find(')') {
+                        if let Ok(off) = after_minus[..close_pos].trim().parse::<f64>() {
+                            mjd_offset = off;
+                        }
+                        let after_close = after_minus[close_pos + 1..].trim_start();
+                        let after_x = after_close
+                            .strip_prefix('X')
+                            .or_else(|| after_close.strip_prefix('x'))
+                            .map(str::trim_start);
+                        if let Some(ax) = after_x {
+                            if let Some(rate_tok) = ax.split_whitespace().next() {
+                                let cleaned = rate_tok.trim_end_matches(['S', 's']);
+                                if let Ok(r) = cleaned.parse::<f64>() {
+                                    drift = r;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if mjd_start.is_finite()
+                && base.is_finite()
+                && mjd_offset.is_finite()
+                && drift.is_finite()
+            {
+                entries.push(LeapSecondEntry {
+                    mjd_start,
+                    base_tai_minus_utc: base,
+                    mjd_offset,
+                    drift_s_per_day: drift,
+                });
+            }
+        }
+        entries.sort_by(|a, b| a.mjd_start.total_cmp(&b.mjd_start));
+        if entries.is_empty() {
+            return Err(CoreError::InvalidInput(
+                "failed to parse any leap-second entries from tai-utc.dat".into(),
+            ));
+        }
+        Ok(Self(Arc::new(entries)))
+    }
+
+    /// Return `TAI - UTC` in seconds at `mjd_utc`.
+    pub fn tai_minus_utc_mjd(&self, mjd_utc: f64) -> f64 {
+        let mut active = &self.0[0];
+        for entry in self.0.iter() {
+            if mjd_utc >= entry.mjd_start {
+                active = entry;
+            } else {
+                break;
+            }
+        }
+        active.evaluate(mjd_utc)
+    }
+
+    /// Return `TAI - UTC` in seconds for an AstroSat UTC timestamp (seconds since MJD 55197 UTC).
+    pub fn tai_minus_utc_astrosat(&self, astrosat_utc_sec: f64) -> f64 {
+        self.tai_minus_utc_mjd(astrosat_utc_to_mjd_utc(astrosat_utc_sec))
+    }
+
+    /// Convert AstroSat `TT` seconds (since MJD 55197.0 TT) to AstroSat `UTC` seconds.
+    pub fn tt_sec_to_astrosat_utc(&self, t_tt_sec: f64) -> f64 {
+        let mut t_utc = t_tt_sec - 36.0 - TT_MINUS_TAI;
+        for _ in 0..3 {
+            let tai_utc = self.tai_minus_utc_astrosat(t_utc);
+            t_utc = t_tt_sec - tai_utc - TT_MINUS_TAI;
+        }
+        t_utc
+    }
+}
+
+/// Leniently parse a numeric FITS header keyword, accepting Float, Integer, or numeric String
+/// (such as ISSDC's `TIMEDEL = '1       '` or Fortran `D` exponent strings).
+pub fn header_f64_lenient(hdr: &Header, key: &str) -> Option<f64> {
+    match &hdr.get(key)?.value {
+        CardValue::Float(f) if f.is_finite() => Some(*f),
+        CardValue::Integer(n) => Some(*n as f64),
+        CardValue::Str(s) => {
+            let t = s.trim().replace(['D', 'd'], "E");
+            t.parse::<f64>().ok().filter(|v| v.is_finite())
+        }
+        _ => None,
+    }
+}
+
+/// Return the offset `(0.5 - TIMEPIXR) * timedel` needed to shift a binned light-curve timestamp
+/// to the bin center. Returns `0.0` if `timedel` is absent/non-positive or `TIMEPIXR` is `0.5`
+/// (or outside `[0.0, 1.0]`).
+pub fn lightcurve_bin_center_offset(hdr: &Header, timedel: Option<f64>) -> f64 {
+    let Some(dt) = timedel.filter(|v| v.is_finite() && *v > 0.0) else {
+        return 0.0;
+    };
+    let timepixr = header_f64_lenient(hdr, "TIMEPIXR")
+        .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+        .unwrap_or(0.5);
+    (0.5 - timepixr) * dt
+}
+
+/// Format an elapsed-seconds timestamp relative to `(mjdrefi, mjdreff)` as an ISO-8601 string
+/// (`YYYY-MM-DDTHH:MM:SS.fff`).
+pub fn mjd_offset_to_iso8601(mjdrefi: i64, mjdreff: f64, t_sec: f64) -> String {
+    let astrosat_sec =
+        ((mjdrefi - ASTROSAT_MJDREFI) as f64 + (mjdreff - ASTROSAT_MJDREFF)) * SECS_PER_DAY + t_sec;
+    astrosat_utc_to_iso8601(astrosat_sec)
 }

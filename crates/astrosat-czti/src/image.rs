@@ -130,7 +130,9 @@ impl CztiWcs {
     /// image grid dimensions `(nx, ny)`, and effective oversampling factor.
     pub fn from_aspect(aspect: &QuadAspect, nx: usize, ny: usize, oversampling: usize) -> Self {
         let ov = oversampling.max(1) as f64;
-        let scale = (XLDET_MM / (MASK_HEIGHT_MM * 16.0 * ov)).atan().to_degrees();
+        let scale = (XLDET_MM / (MASK_HEIGHT_MM * 16.0 * ov))
+            .atan()
+            .to_degrees();
         Self::from_aspect_with_scale(aspect, nx, ny, scale)
     }
 }
@@ -264,9 +266,8 @@ pub fn balanced_cross_correlation_from_mask(
                     }
                     let d = dv as f64;
                     if d != 0.0 {
-                        let Some(&ms) = mask_64x64
-                            .get(my as usize)
-                            .and_then(|r| r.get(mx as usize))
+                        let Some(&ms) =
+                            mask_64x64.get(my as usize).and_then(|r| r.get(mx as usize))
                         else {
                             continue;
                         };

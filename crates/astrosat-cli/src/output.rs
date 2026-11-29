@@ -29,9 +29,11 @@ pub fn format_error_hint(err: &anyhow::Error) -> Option<&'static str> {
         Some("Hint: Provide target coordinates explicitly with --ra <deg> --dec <deg>.")
     } else if msg.contains("orbit") || msg.contains(".orb") {
         Some("Hint: Supply an AstroSat .orb FITS file with --orbit <path> (or --mkf <path> to synthesize an orbit from MKF).")
-    } else if msg.contains("no orbits") || msg.contains("missing input") || msg.contains("discover") {
+    } else if msg.contains("no orbits") || msg.contains("missing input") || msg.contains("discover")
+    {
         Some("Hint: Pass --input <l1_dir> pointing to an AstroSat Level-1 observation or orbit directory, or specify individual input files explicitly.")
-    } else if msg.contains("fits") && (msg.contains("no such file") || msg.contains("cannot find")) {
+    } else if msg.contains("fits") && (msg.contains("no such file") || msg.contains("cannot find"))
+    {
         Some("Hint: Verify that the input FITS file path exists and is readable.")
     } else {
         None

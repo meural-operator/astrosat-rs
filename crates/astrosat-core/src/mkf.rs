@@ -99,8 +99,7 @@ impl MkfTable {
     }
 
     pub fn has_column(&self, name: &str) -> bool {
-        self.columns
-            .contains_key(&name.trim().to_ascii_uppercase())
+        self.columns.contains_key(&name.trim().to_ascii_uppercase())
     }
 
     /// Case-insensitive column lookup.

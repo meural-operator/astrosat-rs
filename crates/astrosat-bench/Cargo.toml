@@ -2,10 +2,13 @@
 name = "astrosat-bench"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description.workspace = true
+readme.workspace = true
+description = "Reproducible synthetic and real-data throughput, scaling, and RSS benchmark suite for astrosat-rs"
 keywords.workspace = true
 categories.workspace = true
 

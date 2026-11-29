@@ -57,25 +57,20 @@ impl CaldbIndex {
                 root.join("data/astrosat/laxpc/caldb.indx"),
                 root.join("bcf/caldb.indx"),
             ];
-            candidates
-                .into_iter()
-                .find(|p| p.exists())
-                .ok_or_else(|| {
-                    CoreError::CaldbError(format!(
-                        "could not locate caldb.indx under {}",
-                        root.display()
-                    ))
-                })?
+            candidates.into_iter().find(|p| p.exists()).ok_or_else(|| {
+                CoreError::CaldbError(format!(
+                    "could not locate caldb.indx under {}",
+                    root.display()
+                ))
+            })?
         };
 
         let fits = FitsFile::open(&index_path)?;
-        let hdu = fits
-            .hdu_by_name("CIF")
-            .or_else(|_| {
-                fits.iter_hdus()
-                    .find(|h| *h.kind() == HduKind::BinTable)
-                    .ok_or_else(|| astrosat_fits::FitsError::HduNotFound("CIF".into()))
-            })?;
+        let hdu = fits.hdu_by_name("CIF").or_else(|_| {
+            fits.iter_hdus()
+                .find(|h| *h.kind() == HduKind::BinTable)
+                .ok_or_else(|| astrosat_fits::FitsError::HduNotFound("CIF".into()))
+        })?;
         let bt = hdu.as_bintable()?;
         let nrows = bt.nrows();
 
@@ -210,8 +205,12 @@ impl CaldbIndex {
             b.ref_time_mjd
                 .total_cmp(&a.ref_time_mjd)
                 .then_with(|| {
-                    let a_exact = detnam.map(|d| a.detnam.eq_ignore_ascii_case(d)).unwrap_or(false);
-                    let b_exact = detnam.map(|d| b.detnam.eq_ignore_ascii_case(d)).unwrap_or(false);
+                    let a_exact = detnam
+                        .map(|d| a.detnam.eq_ignore_ascii_case(d))
+                        .unwrap_or(false);
+                    let b_exact = detnam
+                        .map(|d| b.detnam.eq_ignore_ascii_case(d))
+                        .unwrap_or(false);
                     b_exact.cmp(&a_exact)
                 })
                 .then_with(|| b.cal_file.cmp(&a.cal_file))
@@ -240,7 +239,11 @@ impl CaldbIndex {
     }
 }
 
-fn read_str_or_default(bt: &astrosat_fits::BinTableRef<'_>, name: &str, nrows: usize) -> Vec<String> {
+fn read_str_or_default(
+    bt: &astrosat_fits::BinTableRef<'_>,
+    name: &str,
+    nrows: usize,
+) -> Vec<String> {
     bt.read_col_strings(name)
         .unwrap_or_else(|_| vec![String::new(); nrows])
 }

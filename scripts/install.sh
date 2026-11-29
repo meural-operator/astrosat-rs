@@ -53,13 +53,18 @@ cargo build --release -p astrosat-cli --manifest-path "$ROOT_DIR/Cargo.toml"
 
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT_DIR/target}"
 SRC_BIN="$TARGET_DIR/release/astrosat"
+EXE_EXT=""
+if [[ ! -x "$SRC_BIN" && -x "$TARGET_DIR/release/astrosat.exe" ]]; then
+  SRC_BIN="$TARGET_DIR/release/astrosat.exe"
+  EXE_EXT=".exe"
+fi
 if [[ ! -x "$SRC_BIN" ]]; then
   echo "ERROR: built binary not found at $SRC_BIN" >&2
   exit 1
 fi
 
 BIN_DIR="$PREFIX/bin"
-DST_BIN="$BIN_DIR/astrosat"
+DST_BIN="$BIN_DIR/astrosat${EXE_EXT}"
 mkdir -p "$BIN_DIR"
 install -m 0755 "$SRC_BIN" "$DST_BIN"
 echo "==> Installed: $DST_BIN"
@@ -75,17 +80,29 @@ if [[ "$SKIP_SMOKE" -eq 0 ]]; then
   "$DST_BIN" inspect --help >/dev/null
   "$DST_BIN" validate --help >/dev/null
   "$DST_BIN" timing --help >/dev/null
+  "$DST_BIN" ui --help >/dev/null
 
+  FORBIDDEN_LIBS='cfitsio|heasoft|glog|pil|gfortran|openssl|libssl|libcrypto'
   if command -v ldd >/dev/null 2>&1; then
     echo "==> Shared library audit (ldd):"
     LDD_OUT="$(ldd "$DST_BIN" 2>&1 || true)"
     echo "$LDD_OUT" | sed 's/^/    /'
-    if echo "$LDD_OUT" | grep -qiE 'cfitsio|heasoft|glog|pil|gfortran'; then
-      echo "ERROR: unexpected external scientific C/Fortran runtime dependency detected!" >&2
+    if echo "$LDD_OUT" | grep -qiE "$FORBIDDEN_LIBS"; then
+      echo "ERROR: unexpected external C/Fortran/OpenSSL runtime dependency detected!" >&2
       exit 1
     fi
+  elif command -v otool >/dev/null 2>&1; then
+    echo "==> Shared library audit (otool -L):"
+    OTOOL_OUT="$(otool -L "$DST_BIN" 2>&1 || true)"
+    echo "$OTOOL_OUT" | sed 's/^/    /'
+    if echo "$OTOOL_OUT" | grep -qiE "$FORBIDDEN_LIBS"; then
+      echo "ERROR: unexpected external C/Fortran/OpenSSL runtime dependency detected!" >&2
+      exit 1
+    fi
+  else
+    echo "==> Skipping POSIX shared-library audit (neither ldd nor otool found)."
   fi
-  echo "==> Verification passed (zero external CFITSIO/HEASoft/glog dependencies)."
+  echo "==> Verification passed (zero external CFITSIO/HEASoft/glog/OpenSSL dependencies)."
 fi
 
 case ":${PATH}:" in

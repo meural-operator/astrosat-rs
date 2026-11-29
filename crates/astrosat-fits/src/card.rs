@@ -87,7 +87,20 @@ impl Card {
     }
 
     /// Format this logical card into one or more 80-byte physical FITS cards (handling `CONTINUE`).
+    ///
+    /// # Panics
+    /// Panics if a HIERARCH scalar keyword and value exceed the 80-byte physical card limit
+    /// (`9 + kw.len() + 2 + val.len() <= 80`). Use [`Card::try_to_fits_cards`] for fallible handling.
     pub fn to_fits_cards(&self) -> Vec<[u8; 80]> {
+        self.try_to_fits_cards().expect("valid FITS card")
+    }
+
+    /// Format this logical card into one or more 80-byte physical FITS cards (handling `CONTINUE`).
+    ///
+    /// Returns `Err(FitsError::InvalidHeader)` if a HIERARCH scalar keyword and formatted value
+    /// cannot fit on a single 80-byte FITS card (`9 + kw.len() + 2 + val.len() <= 80`, since FITS
+    /// forbids `CONTINUE` on non-string cards).
+    pub fn try_to_fits_cards(&self) -> Result<Vec<[u8; 80]>> {
         let kw = normalize_keyword(&self.keyword);
 
         // COMMENT / HISTORY / blank cards have no "= " indicator.
@@ -96,7 +109,7 @@ impl Card {
             if text.is_empty() {
                 let mut card = [b' '; 80];
                 card[..kw.len().min(8)].copy_from_slice(&kw.as_bytes()[..kw.len().min(8)]);
-                return vec![card];
+                return Ok(vec![card]);
             }
             let mut out = Vec::new();
             let bytes = text.as_bytes();
@@ -109,10 +122,14 @@ impl Card {
                 out.push(card);
                 pos = end;
             }
-            return out;
+            return Ok(out);
         }
 
-        match &self.value {
+        if !is_standard_keyword(&kw) {
+            return format_hierarch_cards(&kw, &self.value, self.comment.as_deref());
+        }
+
+        Ok(match &self.value {
             CardValue::Empty => {
                 let mut card = [b' '; 80];
                 card[..kw.len().min(8)].copy_from_slice(&kw.as_bytes()[..kw.len().min(8)]);
@@ -137,18 +154,71 @@ impl Card {
                 vec![format_simple_card(&kw, &val_str, self.comment.as_deref())]
             }
             CardValue::Str(s) => format_string_cards(&kw, s, self.comment.as_deref()),
-        }
+        })
     }
 }
 
-fn normalize_keyword(kw: &str) -> String {
+const MAX_HIERARCH_KEYWORD_LEN: usize = 64;
+
+fn strip_hierarch_prefix(kw: &str) -> &str {
     let trimmed = kw.trim();
-    let mut out = String::with_capacity(trimmed.len().min(8));
-    for c in trimmed.chars().take(8) {
-        let uc = c.to_ascii_uppercase();
-        if uc.is_ascii_alphanumeric() || uc == '-' || uc == '_' {
-            out.push(uc);
+    if trimmed.len() >= 9
+        && trimmed.as_bytes()[..8].eq_ignore_ascii_case(b"HIERARCH")
+        && trimmed.as_bytes()[8].is_ascii_whitespace()
+    {
+        let rest = trimmed[9..].trim_start();
+        if !rest.is_empty() {
+            return rest;
         }
+    }
+    trimmed
+}
+
+fn is_standard_keyword(kw: &str) -> bool {
+    !kw.is_empty()
+        && kw.len() <= 8
+        && kw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn keys_match(a: &str, b: &str) -> bool {
+    normalize_keyword(a) == normalize_keyword(b)
+}
+
+fn normalize_keyword(kw: &str) -> String {
+    let stripped = strip_hierarch_prefix(kw);
+    if is_standard_keyword(stripped) {
+        return stripped.to_ascii_uppercase();
+    }
+    // ESO/CFITSIO HIERARCH logical keyword: uppercase printable ASCII (excluding '='),
+    // collapse internal whitespace runs to single spaces, trim, and cap at 64 bytes
+    // so "HIERARCH <name>= '<val>&'" has >= 2 bytes of continuation payload on an 80-byte card.
+    let mut out = String::with_capacity(stripped.len().min(MAX_HIERARCH_KEYWORD_LEN));
+    let mut prev_space = true;
+    for c in stripped.chars() {
+        let uc = c.to_ascii_uppercase();
+        if uc == '=' {
+            continue;
+        }
+        if uc.is_ascii_whitespace() {
+            if !prev_space && out.len() < MAX_HIERARCH_KEYWORD_LEN {
+                out.push(' ');
+                prev_space = true;
+            }
+            continue;
+        }
+        let b = uc as u32;
+        if (0x21..=0x7E).contains(&b) {
+            if out.len() >= MAX_HIERARCH_KEYWORD_LEN {
+                break;
+            }
+            out.push(uc);
+            prev_space = false;
+        }
+    }
+    while out.ends_with(' ') {
+        out.pop();
     }
     out
 }
@@ -349,6 +419,191 @@ fn format_string_cards(kw: &str, value: &str, comment: Option<&str>) -> Vec<[u8;
     cards
 }
 
+fn append_card_comment(card: &mut [u8; 80], val_end: usize, comment: Option<&str>) {
+    if let Some(c) = comment {
+        let clean = sanitize_ascii(c);
+        if !clean.is_empty() {
+            let start = val_end.max(30);
+            if start + 3 < 80 {
+                card[start] = b' ';
+                card[start + 1] = b'/';
+                card[start + 2] = b' ';
+                let max_c = 80 - (start + 3);
+                let cb = clean.as_bytes();
+                let clen = cb.len().min(max_c);
+                card[start + 3..start + 3 + clen].copy_from_slice(&cb[..clen]);
+            }
+        }
+    }
+}
+
+fn format_hierarch_cards(
+    kw: &str,
+    value: &CardValue,
+    comment: Option<&str>,
+) -> Result<Vec<[u8; 80]>> {
+    match value {
+        CardValue::Empty => {
+            let mut card = [b' '; 80];
+            let hdr = format!("HIERARCH {kw}");
+            let hb = hdr.as_bytes();
+            let hlen = hb.len().min(80);
+            card[..hlen].copy_from_slice(&hb[..hlen]);
+            if let Some(c) = comment {
+                let clean = sanitize_ascii(c);
+                if !clean.is_empty() && hlen + 3 < 80 {
+                    card[hlen] = b' ';
+                    card[hlen + 1] = b'/';
+                    card[hlen + 2] = b' ';
+                    let max_c = 80 - (hlen + 3);
+                    let cb = clean.as_bytes();
+                    let clen = cb.len().min(max_c);
+                    card[hlen + 3..hlen + 3 + clen].copy_from_slice(&cb[..clen]);
+                }
+            }
+            Ok(vec![card])
+        }
+        CardValue::Logical(b) => format_hierarch_scalar(kw, if *b { "T" } else { "F" }, comment),
+        CardValue::Integer(n) => format_hierarch_scalar(kw, &n.to_string(), comment),
+        CardValue::Float(f) => format_hierarch_scalar(kw, &format_fits_float(*f), comment),
+        CardValue::Str(s) => format_hierarch_string_cards(kw, s, comment),
+    }
+}
+
+/// Format a HIERARCH scalar card (`Logical`, `Integer`, or `Float`).
+///
+/// Enforces `9 + kw.len() + 2 + val_str.len() <= 80` (never silently truncating `kw`),
+/// returning `Err(FitsError::InvalidHeader)` when the keyword and value cannot fit on a
+/// single 80-byte FITS card.
+fn format_hierarch_scalar(kw: &str, val_str: &str, comment: Option<&str>) -> Result<Vec<[u8; 80]>> {
+    let space_prefix_len = 12 + kw.len(); // "HIERARCH " (9) + kw + " = " (3)
+    let tight_prefix_len = 11 + kw.len(); // "HIERARCH " (9) + kw + "= " (2)
+    let (prefix, val_end) = if space_prefix_len + val_str.len() <= 80 {
+        (
+            format!("HIERARCH {kw} = "),
+            space_prefix_len + val_str.len(),
+        )
+    } else if tight_prefix_len + val_str.len() <= 80 {
+        (format!("HIERARCH {kw}= "), tight_prefix_len + val_str.len())
+    } else {
+        return Err(FitsError::InvalidHeader(format!(
+            "HIERARCH scalar keyword '{kw}' (len {}) with value '{val_str}' (len {}) requires {} bytes (> 80-byte FITS card limit: 9 + kw.len() + 2 + val.len() <= 80)",
+            kw.len(),
+            val_str.len(),
+            tight_prefix_len + val_str.len()
+        )));
+    };
+
+    let mut card = [b' '; 80];
+    let pb = prefix.as_bytes();
+    card[..pb.len()].copy_from_slice(pb);
+    let vb = val_str.as_bytes();
+    let val_start = if val_end <= 30 {
+        30 - vb.len()
+    } else {
+        pb.len()
+    };
+    let copy_len = vb.len().min(80 - val_start);
+    card[val_start..val_start + copy_len].copy_from_slice(&vb[..copy_len]);
+    append_card_comment(&mut card, val_start + copy_len, comment);
+    Ok(vec![card])
+}
+
+fn format_hierarch_string_cards(
+    kw: &str,
+    value: &str,
+    comment: Option<&str>,
+) -> Result<Vec<[u8; 80]>> {
+    let escaped = escape_fits_string(value);
+    let mut prefix = format!("HIERARCH {kw} = ");
+    // Ensure at least 2 content bytes remain on a continued first card (`prefix + "'..&'" <= 80`),
+    // so an escaped `''` quote pair is never forced to split across card 1 and CONTINUE.
+    if prefix.len() + 5 > 80 {
+        prefix = format!("HIERARCH {kw}= ");
+    }
+    if prefix.len() + 5 > 80 {
+        return Err(FitsError::InvalidHeader(format!(
+            "HIERARCH string keyword '{kw}' (len {}) exceeds max 64-byte logical keyword length",
+            kw.len()
+        )));
+    }
+    let prefix_len = prefix.len();
+    let max_single = 80usize.saturating_sub(prefix_len + 2);
+    if escaped.len() <= max_single {
+        let mut padded = escaped;
+        let min_pad = 8usize.min(max_single);
+        if padded.len() < min_pad {
+            padded.push_str(&" ".repeat(min_pad - padded.len()));
+        }
+        let quoted = format!("'{padded}'");
+        let mut card = [b' '; 80];
+        let pb = prefix.as_bytes();
+        card[..pb.len()].copy_from_slice(pb);
+        let qb = quoted.as_bytes();
+        card[prefix_len..prefix_len + qb.len()].copy_from_slice(qb);
+        append_card_comment(&mut card, prefix_len + qb.len(), comment);
+        return Ok(vec![card]);
+    }
+
+    let mut cards = Vec::new();
+    let bytes = escaped.as_bytes();
+    let mut pos = 0usize;
+    let mut first = true;
+    while pos < bytes.len() {
+        let remaining = bytes.len() - pos;
+        let (card_prefix_len, max_chunk) = if first {
+            let avail_last = 80usize.saturating_sub(prefix_len + 2);
+            let avail_cont = 80usize.saturating_sub(prefix_len + 3);
+            (
+                prefix_len,
+                if remaining <= avail_last {
+                    avail_last
+                } else {
+                    avail_cont
+                },
+            )
+        } else {
+            (10, if remaining <= 68 { 68 } else { 67 })
+        };
+        let mut end = (pos + max_chunk).min(bytes.len());
+        if end < bytes.len() && bytes[end - 1] == b'\'' {
+            let mut quote_run = 0usize;
+            let mut k = end;
+            while k > pos && bytes[k - 1] == b'\'' {
+                quote_run += 1;
+                k -= 1;
+            }
+            if quote_run % 2 == 1 && end - 1 > pos {
+                end -= 1;
+            }
+        }
+        let is_last = end >= bytes.len();
+        let chunk = std::str::from_utf8(&bytes[pos..end]).unwrap_or("");
+        let mut card = [b' '; 80];
+        if first {
+            card[..prefix_len].copy_from_slice(prefix.as_bytes());
+            first = false;
+        } else {
+            card[..8].copy_from_slice(b"CONTINUE");
+            card[8] = b' ';
+            card[9] = b' ';
+        }
+        let quoted = if is_last {
+            format!("'{chunk}'")
+        } else {
+            format!("'{chunk}&'")
+        };
+        let qb = quoted.as_bytes();
+        card[card_prefix_len..card_prefix_len + qb.len()].copy_from_slice(qb);
+        if is_last {
+            append_card_comment(&mut card, card_prefix_len + qb.len(), comment);
+        }
+        cards.push(card);
+        pos = end;
+    }
+    Ok(cards)
+}
+
 /// A parsed or constructed FITS HDU header.
 #[derive(Debug, Clone, Default)]
 pub struct Header {
@@ -386,6 +641,25 @@ impl Header {
             if &raw[0..8] == b"END     " {
                 found_end = true;
                 break;
+            }
+
+            // ESO/CFITSIO HIERARCH card: `HIERARCH <name> = <val> [/ <comment>]`.
+            if raw.len() == 80 && raw[0..8].eq_ignore_ascii_case(b"HIERARCH") && raw[8] == b' ' {
+                let line = std::str::from_utf8(raw)
+                    .map_err(|_| FitsError::InvalidHeader("non-UTF8 HIERARCH card".into()))?;
+                if let Some(eq_rel) = line[9..].find('=') {
+                    let h_kw = normalize_keyword(&line[9..9 + eq_rel]);
+                    if !h_kw.is_empty() {
+                        let rest = &line[9 + eq_rel + 1..];
+                        let (value, comment) = parse_value_and_comment(rest);
+                        cards.push(Card {
+                            keyword: h_kw,
+                            value,
+                            comment,
+                        });
+                        continue;
+                    }
+                }
             }
 
             let kw = std::str::from_utf8(&raw[0..8])
@@ -469,7 +743,10 @@ impl Header {
     }
 
     /// Serialize this header into a 2880-byte-aligned FITS header byte vector ending with `END`.
-    pub fn to_fits_bytes(&self) -> Vec<u8> {
+    ///
+    /// Returns `Err(FitsError::InvalidHeader)` if any HIERARCH scalar card exceeds the 80-byte
+    /// single-card limit (`9 + kw.len() + 2 + val.len() <= 80`).
+    pub fn to_fits_bytes(&self) -> Result<Vec<u8>> {
         let has_longstrn = self.get("LONGSTRN").is_some();
         let mut uses_continue = false;
         let mut phys_cards: Vec<[u8; 80]> = Vec::with_capacity(self.cards.len() + 2);
@@ -477,7 +754,7 @@ impl Header {
             if card.keyword.eq_ignore_ascii_case("END") {
                 continue;
             }
-            let rendered = card.to_fits_cards();
+            let rendered = card.try_to_fits_cards()?;
             if rendered.len() > 1
                 && !card.keyword.eq_ignore_ascii_case("COMMENT")
                 && !card.keyword.eq_ignore_ascii_case("HISTORY")
@@ -497,7 +774,7 @@ impl Header {
                 .iter()
                 .position(|c| &c[0..8] == b"DATASUM " || &c[0..8] == b"CHECKSUM")
                 .unwrap_or(phys_cards.len());
-            for (k, c) in ls.to_fits_cards().into_iter().enumerate() {
+            for (k, c) in ls.try_to_fits_cards()?.into_iter().enumerate() {
                 phys_cards.insert(insert_pos + k, c);
             }
         }
@@ -511,7 +788,7 @@ impl Header {
         for (i, c) in phys_cards.iter().enumerate() {
             out[i * 80..(i + 1) * 80].copy_from_slice(c);
         }
-        out
+        Ok(out)
     }
 
     pub fn cards(&self) -> &[Card] {
@@ -523,9 +800,11 @@ impl Header {
     }
 
     pub fn get(&self, key: &str) -> Option<&Card> {
-        self.cards
-            .iter()
-            .find(|c| c.keyword.eq_ignore_ascii_case(key))
+        self.cards.iter().find(|c| keys_match(&c.keyword, key))
+    }
+
+    pub fn contains(&self, key: &str) -> bool {
+        self.get(key).is_some()
     }
 
     pub fn get_str(&self, key: &str) -> Option<&str> {
@@ -584,7 +863,7 @@ impl Header {
         if let Some(existing) = self
             .cards
             .iter_mut()
-            .find(|c| c.keyword.eq_ignore_ascii_case(&card.keyword))
+            .find(|c| keys_match(&c.keyword, &card.keyword))
         {
             *existing = card;
         } else {
@@ -637,7 +916,7 @@ impl Header {
     }
 
     pub fn remove(&mut self, key: &str) {
-        self.cards.retain(|c| !c.keyword.eq_ignore_ascii_case(key));
+        self.cards.retain(|c| !keys_match(&c.keyword, key));
     }
 }
 
@@ -654,7 +933,9 @@ fn parse_quoted_string(rest: &str) -> Option<(String, Option<String>)> {
             } else {
                 // Closing quote found.
                 let after = &inner[idx + 1..];
-                let comment = after.find('/').map(|pos| after[pos + 1..].trim().to_string());
+                let comment = after
+                    .find('/')
+                    .map(|pos| after[pos + 1..].trim().to_string());
                 return Some((out, comment.filter(|c| !c.is_empty())));
             }
         } else {

@@ -2,10 +2,13 @@
 name = "astrosat-czti"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description.workspace = true
+readme.workspace = true
+description = "Pure-Rust multi-threaded AstroSat CZTI Level-1 to Level-2 reduction pipeline and coded-mask imaging"
 keywords.workspace = true
 categories.workspace = true
 
@@ -17,7 +20,7 @@ thiserror.workspace = true
 serde.workspace = true
 rustfft.workspace = true
 num-complex.workspace = true
-flate2 = "1.0"
+flate2.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -19,7 +19,7 @@ Covers:
                  C3.7 100 s clock-tick 400 ms exclusion in bunchclean.
                  C3.8 Secular gain drift across epochs (2016 vs 2022) vs legacy cztevtencor.
 
-All temporary files and outputs stay strictly on D: (/mnt/d/ISRO/.tmp/legacy_bins/czti/...).
+Temporary files and outputs are written under `$ASTROSAT_WORK_DIR/legacy_bins/czti` (or system temp).
 """
 from __future__ import annotations
 
@@ -32,6 +32,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -40,19 +41,27 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fits_reader import Hdu, read_fits
 
-# Paths strictly on D:
-ROOT = "/mnt/d/ISRO"
-ASTROSAT_BIN = f"{ROOT}/target/release/astrosat"
-FITSVERIFY_BIN = f"{ROOT}/.toolchain/bin/fitsverify"
-CALDB_ROOT = f"{ROOT}/data/caldb/czti"
-CALDB_CZTI = f"{CALDB_ROOT}/data/as1/czti"
-REF_SRC_CZTI = f"{ROOT}/data/ref_src/czti/czti_pipeline/czti"
-LEGACY_BIN_DIR = f"{ROOT}/.tmp/legacy_bins/czti/bin"
-WORK_BASE = f"{ROOT}/.tmp/legacy_bins/czti"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TARGET_DIR = os.environ.get("CARGO_TARGET_DIR", os.path.join(ROOT, "target"))
+DATA_ROOT = os.environ.get("ASTROSAT_TEST_DATA", os.path.join(ROOT, "data"))
+TMP_BASE = os.environ.get("ASTROSAT_WORK_DIR") or os.environ.get("TMPDIR") or tempfile.gettempdir()
 
-L1_406 = f"{ROOT}/data/sample/czti/czti_sample_data/20160331_T01_112T01_9000000406_level1"
-REF_L2_406 = f"{ROOT}/data/sample/czti/czti_sample_data/20160331_T01_112T01_9000000406_level2/modeM0"
-REF_L2_2432 = f"{ROOT}/data/sample/czti_2018/20181014_C04_007T02_9000002432_level2/czti"
+ASTROSAT_BIN = os.environ.get("ASTROSAT_BIN", os.path.join(TARGET_DIR, "release", "astrosat"))
+_TOOLCHAIN_FV = os.path.join(ROOT, ".toolchain", "bin", "fitsverify")
+FITSVERIFY_BIN = (
+    os.environ.get("FITSVERIFY_BIN")
+    or shutil.which("fitsverify")
+    or (_TOOLCHAIN_FV if os.path.exists(_TOOLCHAIN_FV) else "fitsverify")
+)
+CALDB_ROOT = os.path.join(DATA_ROOT, "caldb", "czti")
+CALDB_CZTI = os.path.join(CALDB_ROOT, "data", "as1", "czti")
+REF_SRC_CZTI = os.path.join(DATA_ROOT, "ref_src", "czti", "czti_pipeline", "czti")
+WORK_BASE = os.path.join(TMP_BASE, "legacy_bins", "czti")
+LEGACY_BIN_DIR = os.environ.get("CZTI_LEGACY_BIN_DIR", os.path.join(WORK_BASE, "bin"))
+
+L1_406 = os.path.join(DATA_ROOT, "sample", "czti", "czti_sample_data", "20160331_T01_112T01_9000000406_level1")
+REF_L2_406 = os.path.join(DATA_ROOT, "sample", "czti", "czti_sample_data", "20160331_T01_112T01_9000000406_level2", "modeM0")
+REF_L2_2432 = os.path.join(DATA_ROOT, "sample", "czti_2018", "20181014_C04_007T02_9000002432_level2", "czti")
 PRE_406 = "AS1T01_112T01_9000000406cztM0_level2"
 PRE_2432 = "AS1C04_007T02_9000002432cztM0_level2"
 
@@ -188,8 +197,8 @@ def legacy_env() -> Dict[str, str]:
     env["CALDB"] = CALDB_ROOT
     env["CZTI_templates"] = f"{REF_SRC_CZTI}/templates"
     env["PFILES"] = f"{REF_SRC_CZTI}/paramfiles"
-    env["USER"] = "diat"
-    env["TMPDIR"] = f"{ROOT}/.tmp"
+    env["USER"] = os.environ.get("USER", "astrosat")
+    env["TMPDIR"] = TMP_BASE
     env["PATH"] = f"{LEGACY_BIN_DIR}:{env.get('PATH', '')}"
     os.makedirs(f"{WORK_BASE}/run_logs", exist_ok=True)
     env["logfile_env"] = f"{WORK_BASE}/run_logs/verify.log"

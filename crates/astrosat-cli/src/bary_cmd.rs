@@ -3,7 +3,9 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
-use astrosat_core::{barycenter_fits, BaryFitsOptions, CoordFrame, EphemerisKind};
+use astrosat_core::{
+    barycenter_fits_with_options, BaryExtraOptions, BaryFitsOptions, CoordFrame, EphemerisKind,
+};
 use astrosat_fits::{FitsFile, OgipMeta};
 use astrosat_laxpc::gti::load_merged_mkf_files;
 use astrosat_laxpc::pipeline::write_orbit_from_mkf;
@@ -47,11 +49,10 @@ pub fn run_bary(args: &BaryArgs, cfg: &BaryFileConfig, matches: &ArgMatches) -> 
         .or(cfg.ra_deg)
         .or(hdr_ra)
         .context("could not determine target RA_OBJ/RA_NOM from input FITS; pass --ra <deg>")?;
-    let dec_deg = args
-        .dec
-        .or(cfg.dec_deg)
-        .or(hdr_dec)
-        .context("could not determine target DEC_OBJ/DEC_NOM from input FITS; pass --dec <deg>")?;
+    let dec_deg =
+        args.dec.or(cfg.dec_deg).or(hdr_dec).context(
+            "could not determine target DEC_OBJ/DEC_NOM from input FITS; pass --dec <deg>",
+        )?;
 
     let frame = if is_cli_arg(matches, "frame") {
         match args.frame {
@@ -95,6 +96,31 @@ pub fn run_bary(args: &BaryArgs, cfg: &BaryFileConfig, matches: &ArgMatches) -> 
         cfg.write_checksums,
         true,
     );
+    let assume_utc = resolve_flag(
+        matches,
+        "assume_utc",
+        "no_assume_utc",
+        cfg.assume_utc,
+        false,
+    );
+    let leapsec_path = args.leapsec.clone().or_else(|| cfg.leapsec_file.clone());
+    if let Some(ref p) = leapsec_path {
+        if !p.is_file() {
+            bail!("leap-second file not found: {}", p.display());
+        }
+    }
+    let clock_offset_s = args.clock_offset.or(cfg.clock_offset_s);
+    if let Some(off) = clock_offset_s {
+        if !off.is_finite() {
+            bail!("--clock-offset must be a finite number of seconds");
+        }
+    }
+    let clock_file = args.clock_file.clone().or_else(|| cfg.clock_file.clone());
+    if let Some(ref p) = clock_file {
+        if !p.is_file() {
+            bail!("clock correction file not found: {}", p.display());
+        }
+    }
 
     // Resolve orbit file: explicit --orbit -> explicit --mkf -> config -> sibling AstroSat.orb
     let mut temp_orb: Option<NamedTempFile> = None;
@@ -136,9 +162,23 @@ pub fn run_bary(args: &BaryArgs, cfg: &BaryFileConfig, matches: &ArgMatches) -> 
         ephemeris,
         write_checksums,
     };
+    let extra = BaryExtraOptions {
+        assume_utc,
+        leapsec_path,
+        clock_offset_s,
+        clock_file,
+    };
 
-    let summary = barycenter_fits(&input, &args.output, &orbit_path, ra_deg, dec_deg, &opts)
-        .with_context(|| format!("barycentric correction failed for {}", input.display()))?;
+    let summary = barycenter_fits_with_options(
+        &input,
+        &args.output,
+        &orbit_path,
+        ra_deg,
+        dec_deg,
+        &opts,
+        &extra,
+    )
+    .with_context(|| format!("barycentric correction failed for {}", input.display()))?;
     drop(temp_orb);
 
     Ok(BaryReport {

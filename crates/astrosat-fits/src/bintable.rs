@@ -189,9 +189,9 @@ impl<'a> BinTableRef<'a> {
             )));
         }
 
-        let main_table_bytes = row_len.checked_mul(nrows).ok_or_else(|| {
-            FitsError::InvalidHeader("BINTABLE NAXIS1 * NAXIS2 overflow".into())
-        })?;
+        let main_table_bytes = row_len
+            .checked_mul(nrows)
+            .ok_or_else(|| FitsError::InvalidHeader("BINTABLE NAXIS1 * NAXIS2 overflow".into()))?;
         let theap = match header.get_i64("THEAP") {
             Some(v) => usize::try_from(v)
                 .map_err(|_| FitsError::InvalidHeader(format!("invalid THEAP: {v}")))?,
@@ -199,9 +199,9 @@ impl<'a> BinTableRef<'a> {
         };
 
         let heap_end = if pcount > 0 {
-            theap.checked_add(pcount).ok_or_else(|| {
-                FitsError::OutOfBounds("BINTABLE THEAP + PCOUNT overflow".into())
-            })?
+            theap
+                .checked_add(pcount)
+                .ok_or_else(|| FitsError::OutOfBounds("BINTABLE THEAP + PCOUNT overflow".into()))?
         } else {
             0
         };
@@ -421,7 +421,11 @@ impl<'a> BinTableRef<'a> {
             }
             return Ok(out);
         }
-        Ok(self.read_col_f64(name)?.into_iter().map(|v| v as f32).collect())
+        Ok(self
+            .read_col_f64(name)?
+            .into_iter()
+            .map(|v| v as f32)
+            .collect())
     }
 
     /// Read a scalar integer column as `Vec<i64>` (preserving exact integer precision for `TZERO` unsigned offsets).
@@ -509,19 +513,35 @@ impl<'a> BinTableRef<'a> {
     }
 
     pub fn read_col_i32(&self, name: &str) -> Result<Vec<i32>> {
-        Ok(self.read_col_i64(name)?.into_iter().map(|v| v as i32).collect())
+        Ok(self
+            .read_col_i64(name)?
+            .into_iter()
+            .map(|v| v as i32)
+            .collect())
     }
 
     pub fn read_col_i16(&self, name: &str) -> Result<Vec<i16>> {
-        Ok(self.read_col_i64(name)?.into_iter().map(|v| v as i16).collect())
+        Ok(self
+            .read_col_i64(name)?
+            .into_iter()
+            .map(|v| v as i16)
+            .collect())
     }
 
     pub fn read_col_u16(&self, name: &str) -> Result<Vec<u16>> {
-        Ok(self.read_col_i64(name)?.into_iter().map(|v| v as u16).collect())
+        Ok(self
+            .read_col_i64(name)?
+            .into_iter()
+            .map(|v| v as u16)
+            .collect())
     }
 
     pub fn read_col_u32(&self, name: &str) -> Result<Vec<u32>> {
-        Ok(self.read_col_i64(name)?.into_iter().map(|v| v as u32).collect())
+        Ok(self
+            .read_col_i64(name)?
+            .into_iter()
+            .map(|v| v as u32)
+            .collect())
     }
 
     pub fn read_col_u8(&self, name: &str) -> Result<Vec<u8>> {
@@ -540,7 +560,11 @@ impl<'a> BinTableRef<'a> {
             }
             return Ok(out);
         }
-        Ok(self.read_col_i64(name)?.into_iter().map(|v| v as u8).collect())
+        Ok(self
+            .read_col_i64(name)?
+            .into_iter()
+            .map(|v| v as u8)
+            .collect())
     }
 
     pub fn read_col_bool(&self, name: &str) -> Result<Vec<bool>> {
@@ -590,10 +614,7 @@ impl<'a> BinTableRef<'a> {
         for r in 0..self.nrows {
             let slice = &self.data[r * rl + off..r * rl + off + w];
             // Strip trailing NULs and spaces per FITS convention.
-            let end = slice
-                .iter()
-                .position(|&b| b == 0)
-                .unwrap_or(slice.len());
+            let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
             let s = String::from_utf8_lossy(&slice[..end])
                 .trim_end_matches(' ')
                 .to_string();
@@ -791,19 +812,18 @@ impl<'a> BinTableRef<'a> {
             VarDescriptor::P32 => {
                 let count = u32::from_be_bytes(cell[0..4].try_into().unwrap()) as usize;
                 let heap_off = u32::from_be_bytes(cell[4..8].try_into().unwrap()) as usize;
-                let nbytes = count
-                    .checked_mul(col.col_type.elem_size())
-                    .ok_or_else(|| FitsError::OutOfBounds(format!("heap count overflow for '{}'", col.name)))?;
-                let heap_end = heap_off
-                    .checked_add(nbytes)
-                    .ok_or_else(|| FitsError::OutOfBounds(format!("heap offset overflow for '{}'", col.name)))?;
-                let start = self
-                    .theap
-                    .checked_add(heap_off)
-                    .ok_or_else(|| FitsError::OutOfBounds(format!("THEAP + offset overflow for '{}'", col.name)))?;
-                let end = start
-                    .checked_add(nbytes)
-                    .ok_or_else(|| FitsError::OutOfBounds(format!("heap end overflow for '{}'", col.name)))?;
+                let nbytes = count.checked_mul(col.col_type.elem_size()).ok_or_else(|| {
+                    FitsError::OutOfBounds(format!("heap count overflow for '{}'", col.name))
+                })?;
+                let heap_end = heap_off.checked_add(nbytes).ok_or_else(|| {
+                    FitsError::OutOfBounds(format!("heap offset overflow for '{}'", col.name))
+                })?;
+                let start = self.theap.checked_add(heap_off).ok_or_else(|| {
+                    FitsError::OutOfBounds(format!("THEAP + offset overflow for '{}'", col.name))
+                })?;
+                let end = start.checked_add(nbytes).ok_or_else(|| {
+                    FitsError::OutOfBounds(format!("heap end overflow for '{}'", col.name))
+                })?;
                 if heap_end > self.pcount || end > self.data.len() {
                     return Err(FitsError::OutOfBounds(format!(
                         "heap slice [{start}..{end}] out of bounds for column '{}'",
@@ -815,23 +835,24 @@ impl<'a> BinTableRef<'a> {
             VarDescriptor::Q64 => {
                 let count_u64 = u64::from_be_bytes(cell[0..8].try_into().unwrap());
                 let heap_off_u64 = u64::from_be_bytes(cell[8..16].try_into().unwrap());
-                let count = usize::try_from(count_u64)
-                    .map_err(|_| FitsError::OutOfBounds(format!("Q64 count overflow for '{}'", col.name)))?;
-                let heap_off = usize::try_from(heap_off_u64)
-                    .map_err(|_| FitsError::OutOfBounds(format!("Q64 offset overflow for '{}'", col.name)))?;
-                let nbytes = count
-                    .checked_mul(col.col_type.elem_size())
-                    .ok_or_else(|| FitsError::OutOfBounds(format!("heap count overflow for '{}'", col.name)))?;
-                let heap_end = heap_off
-                    .checked_add(nbytes)
-                    .ok_or_else(|| FitsError::OutOfBounds(format!("heap offset overflow for '{}'", col.name)))?;
-                let start = self
-                    .theap
-                    .checked_add(heap_off)
-                    .ok_or_else(|| FitsError::OutOfBounds(format!("THEAP + offset overflow for '{}'", col.name)))?;
-                let end = start
-                    .checked_add(nbytes)
-                    .ok_or_else(|| FitsError::OutOfBounds(format!("heap end overflow for '{}'", col.name)))?;
+                let count = usize::try_from(count_u64).map_err(|_| {
+                    FitsError::OutOfBounds(format!("Q64 count overflow for '{}'", col.name))
+                })?;
+                let heap_off = usize::try_from(heap_off_u64).map_err(|_| {
+                    FitsError::OutOfBounds(format!("Q64 offset overflow for '{}'", col.name))
+                })?;
+                let nbytes = count.checked_mul(col.col_type.elem_size()).ok_or_else(|| {
+                    FitsError::OutOfBounds(format!("heap count overflow for '{}'", col.name))
+                })?;
+                let heap_end = heap_off.checked_add(nbytes).ok_or_else(|| {
+                    FitsError::OutOfBounds(format!("heap offset overflow for '{}'", col.name))
+                })?;
+                let start = self.theap.checked_add(heap_off).ok_or_else(|| {
+                    FitsError::OutOfBounds(format!("THEAP + offset overflow for '{}'", col.name))
+                })?;
+                let end = start.checked_add(nbytes).ok_or_else(|| {
+                    FitsError::OutOfBounds(format!("heap end overflow for '{}'", col.name))
+                })?;
                 if heap_end > self.pcount || end > self.data.len() {
                     return Err(FitsError::OutOfBounds(format!(
                         "heap slice [{start}..{end}] out of bounds for column '{}'",
@@ -1531,7 +1552,11 @@ impl BinTableBuilder {
         hdr.set_i64("NAXIS2", nrows as i64, "number of rows in table");
         hdr.set_i64("PCOUNT", pcount as i64, "size of special data area");
         hdr.set_i64("GCOUNT", 1, "one data group (required keyword)");
-        hdr.set_i64("TFIELDS", self.columns.len() as i64, "number of fields in each row");
+        hdr.set_i64(
+            "TFIELDS",
+            self.columns.len() as i64,
+            "number of fields in each row",
+        );
 
         for (i, col) in self.columns.iter().enumerate() {
             let n = i + 1;
@@ -1544,7 +1569,11 @@ impl BinTableBuilder {
             }
             if let Some(tz) = col.tzero {
                 if tz.fract() == 0.0 && tz.abs() < (i64::MAX as f64) {
-                    hdr.set_i64(&format!("TZERO{n}"), tz as i64, "offset for unsigned integers");
+                    hdr.set_i64(
+                        &format!("TZERO{n}"),
+                        tz as i64,
+                        "offset for unsigned integers",
+                    );
                 } else {
                     hdr.set_f64(&format!("TZERO{n}"), tz, "zero point offset");
                 }
@@ -1564,7 +1593,11 @@ impl BinTableBuilder {
         }
 
         if !self.extname.is_empty() {
-            hdr.set_str("EXTNAME", &self.extname, "name of this binary table extension");
+            hdr.set_str(
+                "EXTNAME",
+                &self.extname,
+                "name of this binary table extension",
+            );
         }
 
         for card in self.extra_cards.cards() {
@@ -1572,7 +1605,14 @@ impl BinTableBuilder {
             let k = card.keyword.as_str();
             if matches!(
                 k,
-                "XTENSION" | "BITPIX" | "NAXIS" | "NAXIS1" | "NAXIS2" | "PCOUNT" | "GCOUNT" | "TFIELDS"
+                "XTENSION"
+                    | "BITPIX"
+                    | "NAXIS"
+                    | "NAXIS1"
+                    | "NAXIS2"
+                    | "PCOUNT"
+                    | "GCOUNT"
+                    | "TFIELDS"
             ) {
                 continue;
             }

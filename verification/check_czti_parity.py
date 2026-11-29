@@ -9,7 +9,32 @@ import sys
 import numpy as np
 from fits_reader import read_fits
 
-REF_DIR = "/mnt/d/ISRO/data/sample/czti/czti_sample_data/20160331_T01_112T01_9000000406_level2/modeM0"
+def resolve_ref_dir(explicit: str | None = None) -> str:
+    if explicit:
+        return explicit
+    data_dir = os.environ.get("ASTROSAT_TEST_DATA", "").strip()
+    if data_dir:
+        return os.path.join(
+            data_dir,
+            "sample",
+            "czti",
+            "czti_sample_data",
+            "20160331_T01_112T01_9000000406_level2",
+            "modeM0",
+        )
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    candidate = os.path.join(
+        repo_root,
+        "data",
+        "sample",
+        "czti",
+        "czti_sample_data",
+        "20160331_T01_112T01_9000000406_level2",
+        "modeM0",
+    )
+    if os.path.isdir(candidate):
+        return candidate
+    raise RuntimeError("Set ASTROSAT_TEST_DATA or pass --ref-dir pointing to 9000000406_level2/modeM0")
 
 
 def find_first(out_dir: str, patterns: list[str]) -> str | None:
@@ -89,12 +114,14 @@ def check_czti(
     out_dir: str,
     bary_evt: str | None = None,
     bary_de405_evt: str | None = None,
+    ref_dir: str | None = None,
 ) -> tuple[bool, list[str], dict]:
+    resolved_ref_dir = resolve_ref_dir(ref_dir)
     errors: list[str] = []
     metrics: dict = {}
 
     # 1a. Stage 1 bunchclean event parity (*_bc.evt)
-    ref_bc_path = os.path.join(REF_DIR, "AS1T01_112T01_9000000406cztM0_level2_bc.evt")
+    ref_bc_path = os.path.join(resolved_ref_dir, "AS1T01_112T01_9000000406cztM0_level2_bc.evt")
     gen_bc_path = find_first(out_dir, ["*_bc.evt"])
     if not gen_bc_path:
         errors.append(f"Missing generated CZTI Stage 1 *_bc.evt in {out_dir}")
@@ -116,7 +143,7 @@ def check_czti(
                 errors.append(f"Stage 1 bc.evt {q}: count {g_n} deviates >1.5% from ref {r_n} ({rel:.2%})")
 
     # 1b. Stage 2 clean event file
-    ref_evt_path = os.path.join(REF_DIR, "AS1T01_112T01_9000000406czt_level2_quad_clean.evt")
+    ref_evt_path = os.path.join(resolved_ref_dir, "AS1T01_112T01_9000000406czt_level2_quad_clean.evt")
     gen_evt_path = find_first(out_dir, ["*quad_clean.evt", "*_clean.evt", "*.evt"])
     if not gen_evt_path:
         errors.append(f"Missing generated CZTI .evt in {out_dir}")
@@ -192,7 +219,7 @@ def check_czti(
     # 2. Aspect files (.aspect_Q0..Q3)
     metrics["aspect"] = {}
     for q in ("Q0", "Q1", "Q2", "Q3"):
-        ref_asp_p = os.path.join(REF_DIR, f"AS1T01_112T01_9000000406cztM0_level2.aspect_{q}")
+        ref_asp_p = os.path.join(resolved_ref_dir, f"AS1T01_112T01_9000000406cztM0_level2.aspect_{q}")
         gen_asp_p = find_first(out_dir, [f"*.aspect_{q}", f"*aspect*{q}*"])
         if not gen_asp_p:
             errors.append(f"Missing generated aspect file for {q}")
@@ -210,7 +237,7 @@ def check_czti(
                     errors.append(f"aspect_{q}: TWIST {g_v[2]:.3f} differs >1.0 deg from ref {r_v[2]:.3f}")
 
     # 3. DPH / DPI
-    ref_dph_p = os.path.join(REF_DIR, "AS1T01_112T01_9000000406cztM0_level2_quad_clean.dph")
+    ref_dph_p = os.path.join(resolved_ref_dir, "AS1T01_112T01_9000000406cztM0_level2_quad_clean.dph")
     gen_dph_p = find_first(out_dir, ["*.dph"])
     if not gen_dph_p:
         errors.append("Missing generated .dph")
@@ -320,10 +347,11 @@ def main() -> int:
     parser.add_argument("out_dir", help="Directory containing generated CZTI L2 products")
     parser.add_argument("--bary-evt", default=None, help="Optional analytical barycentered CZTI .evt path")
     parser.add_argument("--bary-de405-evt", default=None, help="Optional JPLEPH.405 barycentered CZTI .evt path")
+    parser.add_argument("--ref-dir", default=None, help="Official L2 modeM0 reference directory (default: $ASTROSAT_TEST_DATA/...)")
     parser.add_argument("--json-out", default=None, help="Optional JSON summary output path")
     args = parser.parse_args()
 
-    ok, errors, metrics = check_czti(args.out_dir, args.bary_evt, args.bary_de405_evt)
+    ok, errors, metrics = check_czti(args.out_dir, args.bary_evt, args.bary_de405_evt, args.ref_dir)
     print(json.dumps({"passed": ok, "errors": errors, "metrics": metrics}, indent=2))
     if args.json_out:
         with open(args.json_out, "w", encoding="utf-8") as fh:

@@ -2,15 +2,19 @@
 name = "astrosat-core"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description.workspace = true
+readme.workspace = true
+description = "AstroSat time conversions, leap seconds, GTI/MKF/TCT handling, JPL DE ephemeris, and Solar System barycentering"
 keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
 astrosat-fits.workspace = true
+memmap2.workspace = true
 thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -2,10 +2,13 @@
 name = "astrosat-laxpc"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description.workspace = true
+readme.workspace = true
+description = "Pure-Rust multi-threaded AstroSat LAXPC 10/20/30 Format A/B pipeline, background shifting, and RMF selection"
 keywords.workspace = true
 categories.workspace = true
 

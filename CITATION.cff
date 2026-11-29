@@ -1,0 +1,27 @@
+cff-version: 1.2.0
+message: "If you use astrosat-rs in academic research or data reduction pipelines, please cite it using this metadata."
+title: "astrosat-rs"
+version: "0.1.0"
+date-released: "2026-11-29"
+type: software
+license:
+  - MIT
+  - Apache-2.0
+repository-code: "https://github.com/meural-operator/astrosat-rs"
+url: "https://github.com/meural-operator/astrosat-rs"
+abstract: >-
+  Pure-Rust, multi-threaded Level-1 to Level-2 scientific data reduction
+  pipelines for ISRO AstroSat CZTI and LAXPC, Solar System barycentric
+  correction (analytical and JPL DE200/405/421/430), FITS 4.0 / OGIP I/O,
+  and the embedded offline AstroSat Studio workbench.
+keywords:
+  - astrosat
+  - x-ray-astronomy
+  - czti
+  - laxpc
+  - fits
+  - barycenter
+  - rust
+authors:
+  # TODO: replace with full given-names / family-names / orcid before JOSS / Zenodo DOI minting
+  - name: "meural-operator"

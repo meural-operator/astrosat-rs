@@ -5,20 +5,20 @@
 <h1 align="center"><code>astrosat-rs</code></h1>
 
 <p align="center">
-  <strong>Zero-patch, multi-threaded pure-Rust reduction pipelines, Solar System barycentering, and an embedded offline web workbench (AstroSat Studio) for ISRO AstroSat CZTI &amp; LAXPC.</strong>
+  <strong>Zero-patch, multi-threaded pure-Rust reduction pipelines, Solar System barycentric correction, and an embedded offline web workbench (AstroSat Studio) for ISRO AstroSat CZTI &amp; LAXPC.</strong>
 </p>
 
 ---
 
 ## Why `astrosat-rs`?
 
-Traditional AstroSat Level-1 to Level-2 workflows require multi-gigabyte legacy stacks (`HEASoft`, `CFITSIO`, `glog`, `pil`, `gfortran`, `preplaxbary`, `$HEADAS`) that are fragile to install and slow to batch across archives.
+Traditional AstroSat Level-1 to Level-2 workflows require multi-gigabyte legacy stacks (`HEASoft`, `CFITSIO`, `glog`, `pil`, `gfortran`, `preplaxbary`, `$HEADAS`) that require multi-step manual dependency compilation and run single-threaded across large archives.
 
-`astrosat-rs` replaces the entire chain with a **single ~8.4 MB standalone binary** linked solely against standard system libraries (`libc`, `libm`, `libgcc_s`):
+`astrosat-rs` replaces the entire chain with a **single ~9.7 MB (~9.3 MiB) standalone binary** linked solely against standard system libraries (`libc`, `libm`, `libgcc_s`):
 
-- **End-to-End Scientific Pipelines:** Full `rayon`-parallelized **CZTI** (Stages 1–3 + `addspec`) and **LAXPC** (Units 10/20/30 + `backshift` + 2D B-spline background) Level-1 $\to$ Level-2 reduction, plus native **Solar System barycentric correction** (analytical & JPL DE200/405/421/430 binary or HEASARC FITS `JPLEPH.*`).
+- **End-to-End Scientific Pipelines:** Full `rayon`-parallelized **CZTI** (Stages 1–3 + `addspec` + `flagbadpix`) and **LAXPC** (Units 10/20/30 + `backshift` + 2D B-spline background) Level-1 $\to$ Level-2 reduction, plus native **Solar System barycentric correction** (analytical & JPL DE200/405/421/430 binary or HEASARC FITS `JPLEPH.*`).
 - **AstroSat Studio (`astrosat ui`):** An embedded, 100% offline browser workbench compiled directly into the binary — zero Node, Python, or external CDNs — with full CLI-parity pipeline execution, two-way `.toml` config round-trip, interactive light curves/spectra, WCS 2D imaging, and multi-band pulse alignment.
-- **Zero-Copy FITS 4.0 & OGIP Engine:** Memory-mapped (`memmap2`) I/O with Seaman/Pence `CHECKSUM`/`DATASUM` and OGIP-compliant products verified with NASA HEASARC `fitsverify 4.22` (`0` errors, `0` warnings).
+- **Zero-Copy FITS 4.0 & OGIP Engine:** Memory-mapped (`memmap2`) I/O with transparent `flate2` gzip decompression, `HIERARCH` keywords, Seaman/Pence `CHECKSUM`/`DATASUM`, and OGIP-compliant products verified with NASA HEASARC `fitsverify 4.22` (`0` errors, `0` warnings).
 - **Publication-Grade Accuracy:** Independently cross-checked against the official **Jodrell Bank Observatory Crab Pulsar radio ephemeris** to **$3\text{–}8\text{ ppb}$** in spin frequency and **$0.00044\%$ ($4.4\text{ ppm}$)** in spin-down rate over 2.77 years.
 
 ---
@@ -26,7 +26,7 @@ Traditional AstroSat Level-1 to Level-2 workflows require multi-gigabyte legacy 
 ## Quickstart
 
 ### Prerequisites
-Only a Rust toolchain (`rustc` + `cargo` via [rustup.rs](https://rustup.rs)) — **no C/C++/Fortran scientific libraries required**.
+Only a Rust toolchain (`rustc >= 1.88` + `cargo` via [rustup.rs](https://rustup.rs)) — **no C/C++/Fortran scientific libraries required**.
 
 ### Install (No `sudo` Required)
 
@@ -34,7 +34,7 @@ Only a Rust toolchain (`rustc` + `cargo` via [rustup.rs](https://rustup.rs)) —
 git clone https://github.com/meural-operator/astrosat-rs.git
 cd astrosat-rs
 
-# Installs to $HOME/.local/bin/astrosat and verifies shared-library linkage via ldd
+# Installs to $HOME/.local/bin/astrosat and verifies shared-library linkage
 ./scripts/install.sh
 
 # Or build directly with Cargo
@@ -61,6 +61,14 @@ astrosat ui --data-dir /path/to/astrosat/data --port 8086 --no-open
 
 - **Pipelines & Tools:** Run `czti run`, `laxpc run`, `bary`, `czti addspec` (multi-quadrant / multi-orbit spectrum & response co-adding), and `laxpc backshift` in-process, with collapsed **Advanced options** drawers for fine-grained CLI overrides.
 - **Interactive Analysis & Export:** Rebinned light curves with GTI shading, channel/keV spectra, 2D CZTI DPH/DPI/sky images with live WCS coordinates, multi-band phase-folded pulse alignment + $Z^2_n$ periodogram search + circular cross-correlation phase lags, strict FITS/OGIP inspection, Light/Dark themes, and SVG/PNG export.
+
+<p align="center">
+  <img src="assets/studio_pipeline_runner.png" alt="AstroSat Studio — Pipeline Runner and Reproducible CLI/TOML Export" width="100%">
+</p>
+
+| Multi-Band Pulse Alignment & $Z^2_2$ Periodogram (Dark Theme) | 2D Coded-Aperture Imaging & Live WCS Readout |
+| :---: | :---: |
+| <img src="assets/studio_pulse_alignment.png" alt="AstroSat Studio — Multi-Band Pulse Alignment and Z2 Periodogram" width="100%"> | <img src="assets/studio_2d_imaging.png" alt="AstroSat Studio — 2D Coded-Aperture Sky Imaging" width="100%"> |
 
 ---
 
@@ -90,7 +98,7 @@ astrosat laxpc run \
   --caldb <CALDB_DIR>/laxpc \
   --output ./out_laxpc --format-a --format-b --orbit --threads 16
 
-# 3. Solar System Barycentric Correction (JPL DE405 FITS/binary, zero preplaxbary hacks)
+# 3. Solar System Barycentric Correction (JPL DE405 FITS/binary, no header pre-processing required)
 astrosat bary \
   -i ./out_laxpc/lxp1level2.evn \
   -o ./out_laxpc/lxp1level2_bary.evn \
@@ -104,7 +112,7 @@ astrosat validate ./out_czti/*.pha --strict
 astrosat timing ./out_laxpc/lxp1level2_bary.evn --freq 29.658 --search-span 0.01 --harmonics 2
 ```
 
-Individual micro-stages are also exposed directly (`czti decode|bunchclean|pha2energy|gtigen|gaas|datasel|clean|evtencor|evtclean|dpigen|image|bindata|addspec` and `laxpc decode|gtigen|lightcurve|spectrum|backshift|orbit`).
+Individual micro-stages are also exposed directly (`czti decode|bunchclean|pha2energy|gtigen|gaas|datasel|clean|evtencor|evtclean|flagbadpix|dpigen|image|bindata|addspec` and `laxpc decode|gtigen|lightcurve|spectrum|backshift|orbit`).
 
 </details>
 
@@ -155,12 +163,12 @@ Derived neutron-star parameters recovered directly from AstroSat photons:
 
 | Crate | Responsibility | Docs |
 | :--- | :--- | :--- |
-| `astrosat-fits` | Zero-copy `memmap2` FITS 4.0 reader/writer, `CONTINUE`, `CHECKSUM`/`DATASUM`, OGIP builders | [architecture.md](docs/architecture.md) |
+| `astrosat-fits` | Zero-copy `memmap2` FITS 4.0 reader/writer, transparent gzip & `HIERARCH`, `CONTINUE`, `CHECKSUM`/`DATASUM`, OGIP builders | [architecture.md](docs/architecture.md) |
 | `astrosat-core` | AstroSat `MJDREFI=55197` time/leap-seconds, TCT, `GtiSet`, Taylor orbit, `as1bary` SSB engine, CALDB CIF, shared TOML config | [architecture.md](docs/architecture.md) |
-| `astrosat-czti` | 3-stage `rayon`-parallelized CZTI pipeline (`science2event` $\to$ `bindata`/`.rsp` + `addspec`) | [czti_pipeline.md](docs/czti_pipeline.md) |
+| `astrosat-czti` | 3-stage `rayon`-parallelized CZTI pipeline (`science2event` $\to$ `bindata`/`.rsp` + `addspec` + `flagbadpix`) | [czti_pipeline.md](docs/czti_pipeline.md) |
 | `astrosat-laxpc` | Multi-unit `rayon`-parallelized LAXPC 10/20/30 pipeline + 2D B-spline background & RMF selection | [laxpc_pipeline.md](docs/laxpc_pipeline.md) |
 | `astrosat-ui` | Embedded **AstroSat Studio** web workbench (`/` default, `/classic` preserved) with CLI-parity jobs, TOML round-trip, WCS imaging, and pulse alignment | [`crates/astrosat-ui`](crates/astrosat-ui/src/lib.rs) |
-| `astrosat-cli` | Unified `astrosat` CLI (`czti`, `laxpc`, `bary`, `inspect`, `validate`, `timing`, `ui` — 29 subcommands) | [migration_from_legacy.md](docs/migration_from_legacy.md) |
+| `astrosat-cli` | Unified `astrosat` CLI (29 named subcommands / 27 leaf commands across 7 top-level groups: `czti`, `laxpc`, `bary`, `inspect`, `validate`, `timing`, `ui`) | [migration_from_legacy.md](docs/migration_from_legacy.md) |
 | `astrosat-bench` | Reproducible latency, throughput, `rayon` scaling, and `VmHWM` peak-RSS benchmark suite | [`crates/astrosat-bench`](crates/astrosat-bench/src/main.rs) |
 
 ---
@@ -170,7 +178,7 @@ Derived neutron-star parameters recovered directly from AstroSat photons:
 `astrosat-rs` has been numerically audited against untouched **IUCAA CZTI Pipeline v3.0.1**, **LaxpcSoft v3.4.6**, **NASA/IUCAA `as1bary`**, and **NASA HEASARC `fitsverify 4.22`**:
 
 - **Barycentering:** `0–29.8 ns` (`0–1` IEEE-754 `f64` ULP) vs. `as1bary` across CZTI, LAXPC Format A/B, leap-second boundaries (`0.00 ns`), and near-limb solar conjunction (`-107.81 µs` Shapiro delay, `0.00 ns` diff); **7×–15× faster** ([full report](audit/heasoft_as1bary_numerical_verification.md)).
-- **CZTI L1 $\to$ L2:** `0`-event / `0`-bunch / `0.000000 s` GTI diff vs. v3.0.1; spectra match to `7.9e-7% – 2.3e-6%` ($r > 0.9999999999999$) while fixing legacy `float32` temperature cancellation and `cztimage` UB crashes ([full report](audit/czti_head2head_verification.md)).
+- **CZTI L1 $\to$ L2:** `0`-event / `0`-bunch / `0.000000 s` GTI diff vs. v3.0.1; spectra match to `7.9e-7% – 2.3e-6%` ($r > 0.9999999999999$) while avoiding float32 temperature interpolation cancellation and uninitialized-return UB encountered on modern compilers in `cztimage` ([full report](audit/czti_head2head_verification.md)).
 - **LAXPC L1 $\to$ L2:** `0`-event / `0`-channel diff across `25.8M` Crab photons; bit-exact `1.0 s` light curves; `backshift` matches `backshiftv3.e` to `0 – 8.88e-16 cps` ([full report](audit/laxpc_head2head_verification.md)).
 - **FITS & Adversarial Safety:** `149/149` generated FITS products pass `fitsverify 4.22` (`0` errors, `0` warnings); `0` panics across 69 corrupt/adversarial inputs ([full report](audit/public_release_scenario_report.md)).
 
@@ -190,16 +198,37 @@ Derived neutron-star parameters recovered directly from AstroSat photons:
 
 ---
 
+## Data, CALDB & Ephemerides
+
+`astrosat-rs` includes zero bundled mission data or calibration archives; obtain public observation files and calibration databases from the official mission portals below:
+
+1. **AstroSat Level-1 / Level-2 Observation Archives**:
+   - Download public observations from the ISRO **ISSDC AstroBrowse Archive** ([astrobrowse.issdc.gov.in](https://astrobrowse.issdc.gov.in/astro_archive/archive/Home.jsp)). Public Crab Pulsar calibration ObsIDs used in the validation suite include `9000000252` (LAXPC, Jan 2016), `9000000406` (CZTI, Apr 2016), and `9000002432` (CZTI, Oct 2018).
+2. **Instrument Calibration Databases (CALDB)**:
+   - **CZTI CALDB**: Download from the [CZTI Payload Operations Centre / IUCAA ASSC](http://astrosat-ssc.iucaa.in/cztiData) and unpack so `caldb_dir/data/as1/czti/caldb.indx` is present.
+   - **LAXPC Calibration Files**: Download `gaina8.dat`, `lxhv.dat`, `lxp*.channel`, `backfit.*`, and `.rmf` matrices from the [IUCAA ASSC / TIFR LAXPC page](http://astrosat-ssc.iucaa.in/laxpcData).
+3. **Solar System Ephemerides (Optional for `< 30 ns` Barycentering)**:
+   - The built-in analytical ephemeris runs offline with zero external files (`~4–9 ms` accuracy).
+   - For sub-30 ns JPL ephemeris accuracy, download NASA HEASARC FITS `JPLEPH.405` / `JPLEPH.200` from [heasarc.gsfc.nasa.gov/FTP/xte/calib_data/clock/bary/](https://heasarc.gsfc.nasa.gov/FTP/xte/calib_data/clock/bary/) or raw JPL binary `lnxp1600p2200.405` from [ssd.jpl.nasa.gov/ftp/eph/planets/Linux/de405/](https://ssd.jpl.nasa.gov/ftp/eph/planets/Linux/de405/).
+
+---
+
 ## Running Tests
 
 ```bash
 # Full unit & synthetic integration test suite (works offline without external data)
-cargo test --workspace
+cargo test --locked --workspace
 
 # Include real-observation & full CLI<->UI parity integration tests
-ASTROSAT_TEST_DATA=/path/to/astrosat/data cargo test --workspace
-ASTROSAT_TEST_DATA=/path/to/astrosat/data cargo test -p astrosat-ui --test e2e_parity -- --include-ignored
+ASTROSAT_TEST_DATA=/path/to/astrosat/data cargo test --locked --workspace
+ASTROSAT_TEST_DATA=/path/to/astrosat/data cargo test --locked -p astrosat-ui --test e2e_parity -- --include-ignored
 ```
+
+---
+
+## Acknowledgments
+
+This project builds upon public calibration data, format specifications, and reference algorithms from the **Indian Space Research Organisation (ISRO)** AstroSat mission, the **Indian Space Science Data Centre (ISSDC)**, the **CZTI Payload Operations Centre** (IUCAA, TIFR, PRL, and VSSC) for the CZTI Pipeline v3.0.1 specification and CALDB, the **TIFR LAXPC instrument team** for LaxpcSoft calibration and background models, **NASA HEASARC** (`as1bary`, `fitsverify`, and OGIP FITS standards), and the **Jodrell Bank Centre for Astrophysics** for the public Crab Pulsar monthly radio ephemeris.
 
 ---
 

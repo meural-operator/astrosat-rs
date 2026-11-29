@@ -12,7 +12,7 @@ Tests the standalone installed `astrosat` binary across:
   4. Cross-instrument consistency (`inspect --full`, `validate --strict`, `fitsverify 4.22`)
      and clean-environment (`env -i`) execution with zero hidden env dependencies.
 
-All temporary test artifacts are strictly confined to `/mnt/d/ISRO/.tmp/public_scenarios`.
+Temporary test artifacts are stored under `$ASTROSAT_WORK_DIR/public_scenarios` (or system temp).
 """
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -35,32 +36,41 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fits_reader import read_fits  # noqa: E402
 
-ROOT_DIR = "/mnt/d/ISRO"
-DEFAULT_ASTROSAT_BIN = "/mnt/d/ISRO/.tmp/public_scenarios/bin/astrosat"
-FITSVERIFY_BIN = "/mnt/d/ISRO/.toolchain/bin/fitsverify"
-WORK_ROOT = "/mnt/d/ISRO/.tmp/public_scenarios/work"
-REPORT_JSON_DEFAULT = "/mnt/d/ISRO/verification/reports/public_scenarios.json"
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TARGET_DIR = os.environ.get("CARGO_TARGET_DIR", os.path.join(ROOT_DIR, "target"))
+DATA_ROOT = os.environ.get("ASTROSAT_TEST_DATA", os.path.join(ROOT_DIR, "data"))
+TMP_BASE = os.environ.get("ASTROSAT_WORK_DIR") or os.environ.get("TMPDIR") or tempfile.gettempdir()
 
-CZTI_L1_DIR = "/mnt/d/ISRO/data/sample/czti/czti_sample_data/20160331_T01_112T01_9000000406_level1"
+DEFAULT_ASTROSAT_BIN = os.environ.get("ASTROSAT_BIN", os.path.join(TARGET_DIR, "release", "astrosat"))
+_TOOLCHAIN_FV = os.path.join(ROOT_DIR, ".toolchain", "bin", "fitsverify")
+FITSVERIFY_BIN = (
+    os.environ.get("FITSVERIFY_BIN")
+    or shutil.which("fitsverify")
+    or (_TOOLCHAIN_FV if os.path.exists(_TOOLCHAIN_FV) else "fitsverify")
+)
+WORK_ROOT = os.path.join(TMP_BASE, "public_scenarios", "work")
+REPORT_JSON_DEFAULT = os.path.join(ROOT_DIR, "verification", "reports", "public_scenarios.json")
+
+CZTI_L1_DIR = os.path.join(DATA_ROOT, "sample", "czti", "czti_sample_data", "20160331_T01_112T01_9000000406_level1")
 CZTI_M0 = f"{CZTI_L1_DIR}/modeM0/AS1T01_112T01_9000000406cztM0_level1.fits"
 CZTI_SS = f"{CZTI_L1_DIR}/modeSS/AS1T01_112T01_9000000406cztSS_level1.fits"
 CZTI_TCT = f"{CZTI_L1_DIR}/aux/AS1T01_112T01_9000000406czt_level1.tct"
 CZTI_MKF = f"{CZTI_L1_DIR}/AS1T01_112T01_9000000406czt_level2.mkf"
 CZTI_THR = f"{CZTI_L1_DIR}/mkfThresholds.txt"
-CZTI_ORB = "/mnt/d/ISRO/data/sample/czti_orb/AS1T01_112T01_9000000406czt_level1.orb"
-CZTI_CALDB = "/mnt/d/ISRO/data/caldb/czti/data/as1/czti"
+CZTI_ORB = os.path.join(DATA_ROOT, "sample", "czti_orb", "AS1T01_112T01_9000000406czt_level1.orb")
+CZTI_CALDB = os.path.join(DATA_ROOT, "caldb", "czti", "data", "as1", "czti")
 
-LAXPC_L1_DIR = "/mnt/d/ISRO/data/sample/laxpc_l1/20160107_G02_010T01_9000000252_level1/laxpc/01509"
+LAXPC_L1_DIR = os.path.join(DATA_ROOT, "sample", "laxpc_l1", "20160107_G02_010T01_9000000252_level1", "laxpc", "01509")
 LAXPC_EA1 = f"{LAXPC_L1_DIR}/lxp1/modeEA/AS1G02_010T01_9000000252lxp1EA_level1.fits"
 LAXPC_BB1 = f"{LAXPC_L1_DIR}/lxp1/modeBB/AS1G02_010T01_9000000252lxp1BB_level1.fits"
 LAXPC_TCT = f"{LAXPC_L1_DIR}/aux/AS1G02_010T01_9000000252lxp_level1.tct"
 LAXPC_MKF = f"{LAXPC_L1_DIR}/AS1G02_010T01_9000000252lxp_level1.mkf"
 LAXPC_ORB = f"{LAXPC_L1_DIR}/aux/aux1/AS1G02_010T01_9000000252lxp_level1.orb"
-LAXPC_CALDB_SRC = "/mnt/d/ISRO/data/caldb/laxpc"
-LAXPC_REF_SRC = "/mnt/d/ISRO/data/ref_src/laxpc"
-JPLEPH_405 = "/mnt/d/ISRO/data/ephem/lnxp1600p2200.405"
-JPLEPH_FITS_405 = "/mnt/d/ISRO/data/ephem/JPLEPH.405"
-JPLEPH_FITS_200 = "/mnt/d/ISRO/data/ephem/JPLEPH.200"
+LAXPC_CALDB_SRC = os.path.join(DATA_ROOT, "caldb", "laxpc")
+LAXPC_REF_SRC = os.path.join(DATA_ROOT, "ref_src", "laxpc")
+JPLEPH_405 = os.path.join(DATA_ROOT, "ephem", "lnxp1600p2200.405")
+JPLEPH_FITS_405 = os.path.join(DATA_ROOT, "ephem", "JPLEPH.405")
+JPLEPH_FITS_200 = os.path.join(DATA_ROOT, "ephem", "JPLEPH.200")
 
 FITS_EXTS = {
     ".fits", ".fit", ".fts", ".evt", ".evn", ".gti", ".gtis", ".bti",
@@ -101,7 +111,7 @@ def run_cli(
     use_env = env
     if use_env is None:
         use_env = os.environ.copy()
-        use_env["TMPDIR"] = "/mnt/d/ISRO/.tmp"
+        use_env["TMPDIR"] = TMP_BASE
     t0 = time.monotonic()
     proc = subprocess.run(
         cmd,
@@ -2108,7 +2118,7 @@ def test_section3_adversarial(bin_path: str) -> Dict[str, Any]:
     check_adversarial("validate_inverted_gti", ["validate", "--strict", f_bad_gti_fits])
 
     # 4. Missing MKF/TCT/CALDB/ORBIT & non-existent paths
-    missing = "/mnt/d/ISRO/.tmp/public_scenarios/does_not_exist_99999"
+    missing = os.path.join(WORK_ROOT, "does_not_exist_99999")
     check_adversarial("czti_missing_caldb", ["czti", "run", "--input", CZTI_L1_DIR, "--caldb", missing, "-o", os.path.join(adv_dir, "cz_no_caldb")])
     check_adversarial("czti_missing_m0", ["czti", "decode", "--m0", missing, "--tct", CZTI_TCT, "-o", os.path.join(adv_dir, "cz_no_m0.evt")])
     check_adversarial("czti_missing_tct", ["czti", "decode", "--m0", CZTI_M0, "--tct", missing, "-o", os.path.join(adv_dir, "cz_no_tct.evt")])
@@ -2181,7 +2191,7 @@ def test_section4_cross_instrument_and_clean_env(bin_path: str) -> Dict[str, Any
     if not val_json["passed"] or val_json["total_errors"] != 0 or val_json["total_warnings"] != 0:
         raise AssertionError(f"validate --strict failed: errors={val_json['total_errors']}, warnings={val_json['total_warnings']}")
 
-    # 2. Clean `env -i` execution (`PATH=/mnt/d/ISRO/.tmp/public_scenarios/bin:/usr/bin:/bin`, zero HEADAS/CALDB/HOME/TMPDIR)
+    # 2. Clean `env -i` execution (`PATH=<install_prefix>/bin:/usr/bin:/bin`, zero HEADAS/CALDB/HOME/TMPDIR)
     clean_env_dir = os.path.join(WORK_ROOT, "sec4_clean_env")
     if os.path.exists(clean_env_dir):
         shutil.rmtree(clean_env_dir)

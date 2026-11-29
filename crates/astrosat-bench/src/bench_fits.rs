@@ -86,10 +86,14 @@ pub fn bench_fits_synth(
     let out_path = dir.path().join("synth_events.fits");
 
     // Pre-build columns outside timing loop so we isolate FITS serialization + I/O + decode.
-    let times: Vec<f64> = (0..n_rows).map(|i| 190_000_000.0 + (i as f64) * 1e-4).collect();
+    let times: Vec<f64> = (0..n_rows)
+        .map(|i| 190_000_000.0 + (i as f64) * 1e-4)
+        .collect();
     let phas: Vec<u16> = (0..n_rows).map(|i| (i % 1024) as u16).collect();
     let pis: Vec<i16> = (0..n_rows).map(|i| (i % 512) as i16).collect();
-    let energies: Vec<f32> = (0..n_rows).map(|i| 5.0 + 0.25 * ((i % 512) as f32)).collect();
+    let energies: Vec<f32> = (0..n_rows)
+        .map(|i| 5.0 + 0.25 * ((i % 512) as f32))
+        .collect();
     let detx: Vec<u8> = (0..n_rows).map(|i| (i % 64) as u8).collect();
     let dety: Vec<u8> = (0..n_rows).map(|i| ((i / 64) % 64) as u8).collect();
 

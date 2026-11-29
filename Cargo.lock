@@ -129,6 +129,7 @@ version = "0.1.0"
 dependencies = [
  "astrosat-fits",
  "chrono",
+ "memmap2",
  "rayon",
  "serde",
  "serde_json",
@@ -155,6 +156,7 @@ dependencies = [
 name = "astrosat-fits"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "memmap2",
  "tempfile",
  "thiserror",

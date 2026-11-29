@@ -32,9 +32,30 @@ impl ApiError {
         }
     }
 
+    pub fn unauthorized(msg: impl Into<String>) -> Self {
+        Self {
+            status: 401,
+            message: msg.into(),
+        }
+    }
+
     pub fn not_found(msg: impl Into<String>) -> Self {
         Self {
             status: 404,
+            message: msg.into(),
+        }
+    }
+
+    pub fn unsupported_media_type(msg: impl Into<String>) -> Self {
+        Self {
+            status: 415,
+            message: msg.into(),
+        }
+    }
+
+    pub fn too_many_requests(msg: impl Into<String>) -> Self {
+        Self {
+            status: 429,
             message: msg.into(),
         }
     }
@@ -103,13 +124,58 @@ pub fn json_status<T: Serialize>(status: u16, value: &T) -> Response<std::io::Cu
 
 /// Build an HTTP error JSON response from an [`ApiError`].
 pub fn json_error(err: &ApiError) -> Response<std::io::Cursor<Vec<u8>>> {
-    json_status(
+    let resp = json_status(
         err.status,
         &ErrorBody {
             error: &err.message,
             status: err.status,
         },
-    )
+    );
+    if err.status == 401 {
+        resp.with_header(header("WWW-Authenticate", "Bearer realm=\"astrosat-ui\""))
+    } else {
+        resp
+    }
+}
+
+/// Build an HTTP 401 JSON response with a `WWW-Authenticate: Bearer` challenge header.
+pub fn json_unauthorized(msg: &str) -> Response<std::io::Cursor<Vec<u8>>> {
+    json_error(&ApiError::unauthorized(msg))
+}
+
+/// Require `Content-Type: application/json` (case-insensitive media type, optional `; charset=...`).
+pub fn require_json_content_type(req: &Request) -> ApiResult<()> {
+    let mut cts = req
+        .headers()
+        .iter()
+        .filter(|h| h.field.equiv("Content-Type"));
+    let Some(first) = cts.next() else {
+        return Err(ApiError::unsupported_media_type(
+            "Content-Type must be application/json",
+        ));
+    };
+    if cts.next().is_some() {
+        return Err(ApiError::unsupported_media_type(
+            "multiple Content-Type headers are not allowed",
+        ));
+    }
+    let raw = first.value.as_str().trim();
+    let mut parts = raw.split(';');
+    let media = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+    if media != "application/json" {
+        return Err(ApiError::unsupported_media_type(format!(
+            "unsupported Content-Type '{media}': expected application/json"
+        )));
+    }
+    for param in parts {
+        let p = param.trim();
+        if p.is_empty() || !p.contains('=') {
+            return Err(ApiError::unsupported_media_type(
+                "malformed Content-Type parameter",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Build a static asset response (HTML, CSS, JS).
@@ -255,8 +321,8 @@ pub fn query_required<'a>(params: &'a HashMap<String, String>, key: &str) -> Api
     }
 }
 
-/// Check if a raw user-supplied path contains traversal (`..`), NUL bytes, or sensitive system directories.
-fn validate_raw_path(raw: &str) -> ApiResult<PathBuf> {
+/// Check if a raw user-supplied path contains traversal (`..`) or NUL bytes.
+pub(crate) fn validate_raw_path(raw: &str) -> ApiResult<PathBuf> {
     if raw.is_empty() {
         return Err(ApiError::bad_request("empty path"));
     }
@@ -283,10 +349,27 @@ fn validate_raw_path(raw: &str) -> ApiResult<PathBuf> {
     Ok(p)
 }
 
-fn is_forbidden_system_path(p: &Path) -> bool {
-    let s = p.to_string_lossy();
-    let lower = s.to_ascii_lowercase();
-    const FORBIDDEN_PREFIXES: &[&str] = &[
+fn normalize_path_for_guard(p: &Path) -> String {
+    let mut s = p.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    if let Some(rest) = s.strip_prefix("//?/unc/") {
+        s = format!("//{rest}");
+    } else if let Some(rest) = s.strip_prefix("//?/") {
+        s = rest.to_string();
+    }
+    while s.len() > 1 && s.ends_with('/') {
+        s.pop();
+    }
+    s
+}
+
+fn matches_prefix(path: &str, pref: &str) -> bool {
+    path == pref || (path.starts_with(pref) && path.as_bytes().get(pref.len()) == Some(&b'/'))
+}
+
+pub(crate) fn is_forbidden_system_path(p: &Path) -> bool {
+    let norm = normalize_path_for_guard(p);
+
+    const LINUX_FORBIDDEN: &[&str] = &[
         "/etc",
         "/proc",
         "/sys",
@@ -296,42 +379,242 @@ fn is_forbidden_system_path(p: &Path) -> bool {
         "/var/run",
         "/run/secrets",
     ];
-    for pref in FORBIDDEN_PREFIXES {
-        if lower == *pref || lower.starts_with(&format!("{pref}/")) {
+    for pref in LINUX_FORBIDDEN {
+        if matches_prefix(&norm, pref) {
             return true;
         }
     }
-    lower.contains("/.ssh") || lower.contains("\\.ssh")
+
+    // macOS system paths (explicitly exempt /private/var/folders/ and /private/var/tmp/ for tempdir)
+    for pref in ["/system", "/library", "/private/etc"] {
+        if matches_prefix(&norm, pref) {
+            return true;
+        }
+    }
+    if matches_prefix(&norm, "/private/var")
+        && !matches_prefix(&norm, "/private/var/folders")
+        && !matches_prefix(&norm, "/private/var/tmp")
+    {
+        return true;
+    }
+
+    // Windows system paths (strip optional drive letter prefix like C:)
+    let win_tail = if norm.len() >= 2
+        && norm.as_bytes()[0].is_ascii_alphabetic()
+        && norm.as_bytes()[1] == b':'
+    {
+        let rest = &norm[2..];
+        if rest.is_empty() || rest.starts_with('/') {
+            rest
+        } else {
+            norm.as_str()
+        }
+    } else {
+        norm.as_str()
+    };
+    const WINDOWS_FORBIDDEN: &[&str] = &[
+        "/windows",
+        "/programdata",
+        "/program files",
+        "/program files (x86)",
+        "/system volume information",
+        "/$recycle.bin",
+        "/recovery",
+    ];
+    for pref in WINDOWS_FORBIDDEN {
+        if matches_prefix(win_tail, pref) {
+            return true;
+        }
+    }
+
+    // Sensitive user dotdirs anywhere in path segments
+    norm.split('/')
+        .any(|seg| matches!(seg, ".ssh" | ".aws" | ".gnupg" | ".kube" | ".config"))
+}
+
+pub(crate) fn is_forbidden_output_path(p: &Path) -> bool {
+    if is_forbidden_system_path(p) {
+        return true;
+    }
+    let norm = normalize_path_for_guard(p);
+    for pref in ["/usr", "/bin", "/sbin", "/lib", "/lib64"] {
+        if matches_prefix(&norm, pref) {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn canonical_allowed_roots(data_dir: &Path, allowed_dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Ok(d) = std::fs::canonicalize(data_dir) {
+        if !is_forbidden_system_path(&d) {
+            roots.push(d);
+        }
+    }
+    for dir in allowed_dirs {
+        if let Ok(d) = std::fs::canonicalize(dir) {
+            if !is_forbidden_system_path(&d) && !roots.contains(&d) {
+                roots.push(d);
+            }
+        }
+    }
+    roots
+}
+
+pub(crate) fn is_contained_in_roots(canon_path: &Path, canon_roots: &[PathBuf]) -> bool {
+    canon_roots.iter().any(|root| canon_path.starts_with(root))
+}
+
+pub(crate) fn is_dir_contained(dir: &Path, data_dir: &Path, allowed_dirs: &[PathBuf]) -> bool {
+    let Ok(canon) = std::fs::canonicalize(dir) else {
+        return false;
+    };
+    if is_forbidden_system_path(&canon) {
+        return false;
+    }
+    let roots = canonical_allowed_roots(data_dir, allowed_dirs);
+    is_contained_in_roots(&canon, &roots)
+}
+
+fn check_nearest_ancestor_contained(
+    candidate: &Path,
+    canon_roots: &[PathBuf],
+) -> ApiResult<PathBuf> {
+    let mut probe = candidate.to_path_buf();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+
+    loop {
+        match std::fs::symlink_metadata(&probe) {
+            Ok(meta) => {
+                let canon_ancestor = std::fs::canonicalize(&probe).map_err(|e| {
+                    if meta.file_type().is_symlink()
+                        || e.kind() == std::io::ErrorKind::PermissionDenied
+                    {
+                        ApiError::forbidden(format!(
+                            "access denied (broken symlink or unreadable ancestor): {}",
+                            probe.display()
+                        ))
+                    } else {
+                        ApiError::bad_request(format!(
+                            "cannot resolve ancestor {}: {e}",
+                            probe.display()
+                        ))
+                    }
+                })?;
+
+                if is_forbidden_system_path(&canon_ancestor) {
+                    return Err(ApiError::forbidden(format!(
+                        "access denied for system path: {}",
+                        canon_ancestor.display()
+                    )));
+                }
+                if !is_contained_in_roots(&canon_ancestor, canon_roots) {
+                    return Err(ApiError::forbidden(format!(
+                        "access denied outside allowed directories: {}",
+                        candidate.display()
+                    )));
+                }
+                if !tail.is_empty() && canon_ancestor.is_file() {
+                    return Err(ApiError::bad_request(format!(
+                        "parent path is a regular file: {}",
+                        canon_ancestor.display()
+                    )));
+                }
+                let mut rebuilt = canon_ancestor;
+                for comp in tail.into_iter().rev() {
+                    rebuilt.push(comp);
+                }
+                return Ok(rebuilt);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let Some(name) = probe.file_name().map(|s| s.to_os_string()) else {
+                    return Err(ApiError::forbidden(format!(
+                        "access denied outside allowed directories: {}",
+                        candidate.display()
+                    )));
+                };
+                tail.push(name);
+                if !probe.pop() {
+                    return Err(ApiError::forbidden(format!(
+                        "access denied outside allowed directories: {}",
+                        candidate.display()
+                    )));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(ApiError::forbidden(format!(
+                    "permission denied: {}",
+                    probe.display()
+                )));
+            }
+            Err(e) => {
+                return Err(ApiError::bad_request(format!(
+                    "cannot access {}: {e}",
+                    probe.display()
+                )));
+            }
+        }
+    }
 }
 
 /// Resolve a user-supplied file path safely (relative to `data_dir` if relative).
-/// Rejects `..` traversal, NUL bytes, sensitive system directories, and missing files.
-pub fn resolve_existing_file(raw: &str, data_dir: &Path) -> ApiResult<PathBuf> {
+/// Rejects `..` traversal, NUL bytes, sensitive system directories, escapes outside
+/// `data_dir`/`allowed_dirs`, and missing files.
+pub fn resolve_existing_file(
+    raw: &str,
+    data_dir: &Path,
+    allowed_dirs: &[PathBuf],
+) -> ApiResult<PathBuf> {
     let p = validate_raw_path(raw)?;
-    let candidate = if p.is_absolute() {
-        p
-    } else {
-        data_dir.join(p)
-    };
+    if is_forbidden_system_path(&p) {
+        return Err(ApiError::forbidden(format!(
+            "access denied for system path: {}",
+            p.display()
+        )));
+    }
+    let candidate = if p.is_absolute() { p } else { data_dir.join(p) };
     if is_forbidden_system_path(&candidate) {
         return Err(ApiError::forbidden(format!(
             "access denied for system path: {}",
             candidate.display()
         )));
     }
-    let canon = std::fs::canonicalize(&candidate).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => {
-            ApiError::not_found(format!("file not found: {}", candidate.display()))
+    let roots = canonical_allowed_roots(data_dir, allowed_dirs);
+    let canon = match std::fs::canonicalize(&candidate) {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // Check nearest existing ancestor containment first so paths outside allowed roots
+            // or broken symlinks return 403 rather than leaking existence via 404.
+            let _ = check_nearest_ancestor_contained(&candidate, &roots)?;
+            return Err(ApiError::not_found(format!(
+                "file not found: {}",
+                candidate.display()
+            )));
         }
-        std::io::ErrorKind::PermissionDenied => {
-            ApiError::forbidden(format!("permission denied: {}", candidate.display()))
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            return Err(ApiError::forbidden(format!(
+                "permission denied: {}",
+                candidate.display()
+            )));
         }
-        _ => ApiError::bad_request(format!("cannot access {}: {e}", candidate.display())),
-    })?;
+        Err(e) => {
+            return Err(ApiError::bad_request(format!(
+                "cannot access {}: {e}",
+                candidate.display()
+            )));
+        }
+    };
     if is_forbidden_system_path(&canon) {
         return Err(ApiError::forbidden(format!(
             "access denied for system path: {}",
             canon.display()
+        )));
+    }
+    if !is_contained_in_roots(&canon, &roots) {
+        return Err(ApiError::forbidden(format!(
+            "access denied outside allowed directories: {}",
+            candidate.display()
         )));
     }
     if !canon.is_file() {
@@ -344,11 +627,21 @@ pub fn resolve_existing_file(raw: &str, data_dir: &Path) -> ApiResult<PathBuf> {
 }
 
 /// Resolve a user-supplied directory path safely (empty -> `data_dir`).
-pub fn resolve_existing_dir(raw: Option<&str>, data_dir: &Path) -> ApiResult<PathBuf> {
+pub fn resolve_existing_dir(
+    raw: Option<&str>,
+    data_dir: &Path,
+    allowed_dirs: &[PathBuf],
+) -> ApiResult<PathBuf> {
     let candidate = match raw.map(str::trim) {
         None | Some("") => data_dir.to_path_buf(),
         Some(s) => {
             let p = validate_raw_path(s)?;
+            if is_forbidden_system_path(&p) {
+                return Err(ApiError::forbidden(format!(
+                    "access denied for system directory: {}",
+                    p.display()
+                )));
+            }
             if p.is_absolute() {
                 p
             } else {
@@ -362,19 +655,39 @@ pub fn resolve_existing_dir(raw: Option<&str>, data_dir: &Path) -> ApiResult<Pat
             candidate.display()
         )));
     }
-    let canon = std::fs::canonicalize(&candidate).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => {
-            ApiError::not_found(format!("directory not found: {}", candidate.display()))
+    let roots = canonical_allowed_roots(data_dir, allowed_dirs);
+    let canon = match std::fs::canonicalize(&candidate) {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let _ = check_nearest_ancestor_contained(&candidate, &roots)?;
+            return Err(ApiError::not_found(format!(
+                "directory not found: {}",
+                candidate.display()
+            )));
         }
-        std::io::ErrorKind::PermissionDenied => {
-            ApiError::forbidden(format!("permission denied: {}", candidate.display()))
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            return Err(ApiError::forbidden(format!(
+                "permission denied: {}",
+                candidate.display()
+            )));
         }
-        _ => ApiError::bad_request(format!("cannot access {}: {e}", candidate.display())),
-    })?;
+        Err(e) => {
+            return Err(ApiError::bad_request(format!(
+                "cannot access {}: {e}",
+                candidate.display()
+            )));
+        }
+    };
     if is_forbidden_system_path(&canon) {
         return Err(ApiError::forbidden(format!(
             "access denied for system directory: {}",
             canon.display()
+        )));
+    }
+    if !is_contained_in_roots(&canon, &roots) {
+        return Err(ApiError::forbidden(format!(
+            "access denied outside allowed directories: {}",
+            candidate.display()
         )));
     }
     if !canon.is_dir() {
@@ -387,27 +700,33 @@ pub fn resolve_existing_dir(raw: Option<&str>, data_dir: &Path) -> ApiResult<Pat
 }
 
 /// Resolve an output file or directory path safely (does not need to exist yet).
-pub fn resolve_output_path(raw: &str, data_dir: &Path) -> ApiResult<PathBuf> {
+/// Canonicalizes the nearest existing ancestor and verifies containment inside `data_dir` or `allowed_dirs`.
+pub fn resolve_output_path(
+    raw: &str,
+    data_dir: &Path,
+    allowed_dirs: &[PathBuf],
+) -> ApiResult<PathBuf> {
     let p = validate_raw_path(raw)?;
-    let candidate = if p.is_absolute() {
-        p
-    } else {
-        data_dir.join(p)
-    };
-    if is_forbidden_system_path(&candidate) {
+    if is_forbidden_output_path(&p) {
+        return Err(ApiError::forbidden(format!(
+            "refusing to write to system path: {}",
+            p.display()
+        )));
+    }
+    let candidate = if p.is_absolute() { p } else { data_dir.join(p) };
+    if is_forbidden_output_path(&candidate) {
         return Err(ApiError::forbidden(format!(
             "refusing to write to system path: {}",
             candidate.display()
         )));
     }
-    let s = candidate.to_string_lossy().to_ascii_lowercase();
-    for pref in ["/usr", "/bin", "/sbin", "/lib", "/lib64"] {
-        if s == pref || s.starts_with(&format!("{pref}/")) {
-            return Err(ApiError::forbidden(format!(
-                "refusing to write to system path: {}",
-                candidate.display()
-            )));
-        }
+    let roots = canonical_allowed_roots(data_dir, allowed_dirs);
+    let resolved = check_nearest_ancestor_contained(&candidate, &roots)?;
+    if is_forbidden_output_path(&resolved) {
+        return Err(ApiError::forbidden(format!(
+            "refusing to write to system path: {}",
+            resolved.display()
+        )));
     }
-    Ok(candidate)
+    Ok(resolved)
 }

@@ -32,7 +32,9 @@ pub enum CztiError {
     #[error("Data decoding error: {0}")]
     Decode(String),
 
-    #[error("Source out of CZTI field of view (|tx|, |ty| <= 5.8 deg): tx={tx:.4} deg, ty={ty:.4} deg")]
+    #[error(
+        "Source out of CZTI field of view (|tx|, |ty| <= 5.8 deg): tx={tx:.4} deg, ty={ty:.4} deg"
+    )]
     OutOfFov { tx: f64, ty: f64 },
 
     #[error("No good time intervals remaining after filtering")]
@@ -42,5 +44,8 @@ pub enum CztiError {
     IncompatibleInput(String),
 
     #[error("Processing error in stage {stage}: {message}")]
-    Stage { stage: &'static str, message: String },
+    Stage {
+        stage: &'static str,
+        message: String,
+    },
 }

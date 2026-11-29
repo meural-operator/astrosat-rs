@@ -7,9 +7,7 @@
 
 use crate::ea::{passes_event_filter, EaEvent, EventKind};
 use crate::error::{LaxpcError, Result};
-use crate::types::{
-    AnodeSelection, EventFilter, LaxpcUnit, DEADTIME_RATE_GUARD_CPS,
-};
+use crate::types::{AnodeSelection, EventFilter, LaxpcUnit, DEADTIME_RATE_GUARD_CPS};
 use astrosat_fits::{
     apply_ogip_meta, build_gti_hdu, build_orbit_hdu, write_fits, BinTableBuilder, Hdu, OgipMeta,
 };
@@ -558,8 +556,12 @@ pub fn write_format_b_event_fits(
     let mut primary = Hdu::empty_primary();
     apply_ogip_meta(&mut primary.header, meta);
     primary.header.set_f64("MJDREF", 55197.0, "2010.0 UTC");
-    primary.header.set_f64("TIMEDEL", 1.0e-5, "[s] Time resolution");
-    primary.header.set_str("CLOCKCOR", "YES", "Time corrected to UTC");
+    primary
+        .header
+        .set_f64("TIMEDEL", 1.0e-5, "[s] Time resolution");
+    primary
+        .header
+        .set_str("CLOCKCOR", "YES", "Time corrected to UTC");
 
     let times: Vec<f64> = events.iter().map(|e| e.time_utc).collect();
     let phas: Vec<i16> = events.iter().map(|e| e.channel).collect();
@@ -582,16 +584,22 @@ pub fn write_format_b_event_fits(
         .header_f64("TIMEPIXR", 0.0, "timestamp refers to start of pixel")
         .header_f64("MJDREF", 55197.0, "2010.0 UTC")
         .header_str("CLOCKCOR", "YES", "Time corrected to UTC")
-        .header_str("FILTER", filter.anodes.filter_keyword(filter.single_only), "event filter")
+        .header_str(
+            "FILTER",
+            filter.anodes.filter_keyword(filter.single_only),
+            "event filter",
+        )
         .build()
         .map_err(|e| LaxpcError::Fits(e.to_string()))?;
     apply_ogip_meta(&mut ev_hdu.header, meta);
-    ev_hdu.header.set_str("DETNAM", unit.detnam(), "LAXPC detector unit");
+    ev_hdu
+        .header
+        .set_str("DETNAM", unit.detnam(), "LAXPC detector unit");
 
     let starts: Vec<f64> = gti_utc.iter().map(|g| g.0).collect();
     let stops: Vec<f64> = gti_utc.iter().map(|g| g.1).collect();
-    let mut gti_hdu = build_gti_hdu("GTI", &starts, &stops, meta)
-        .map_err(|e| LaxpcError::Fits(e.to_string()))?;
+    let mut gti_hdu =
+        build_gti_hdu("GTI", &starts, &stops, meta).map_err(|e| LaxpcError::Fits(e.to_string()))?;
     gti_hdu.header.set_f64("MJDREF", 55197.0, "2010.0 UTC");
 
     let mut hdus = vec![primary, ev_hdu, gti_hdu];
@@ -619,11 +627,35 @@ pub fn write_format_a_event_fits_with_channels(
     num_channels: usize,
     meta: &OgipMeta,
 ) -> Result<()> {
+    write_format_a_event_fits_with_options(
+        path,
+        combined_events,
+        gti_utc,
+        num_channels,
+        "LAXPC_EVENTS",
+        meta,
+    )
+}
+
+/// Write a **Format A** combined multi-unit Level-2 event file with explicit uniform channel count
+/// and configurable event HDU extension name (`"LAXPC_EVENTS"` or `"EVENTS"`).
+pub fn write_format_a_event_fits_with_options(
+    path: &Path,
+    combined_events: &[CalibratedEvent],
+    gti_utc: &[(f64, f64)],
+    num_channels: usize,
+    extname: &str,
+    meta: &OgipMeta,
+) -> Result<()> {
     let mut primary = Hdu::empty_primary();
     apply_ogip_meta(&mut primary.header, meta);
     primary.header.set_f64("MJDREF", 55197.0, "2010.0 UTC");
-    primary.header.set_f64("TIMEDEL", 1.0e-5, "[s] Time resolution");
-    primary.header.set_str("CLOCKCOR", "YES", "Time corrected to UTC");
+    primary
+        .header
+        .set_f64("TIMEDEL", 1.0e-5, "[s] Time resolution");
+    primary
+        .header
+        .set_str("CLOCKCOR", "YES", "Time corrected to UTC");
     if let Some(ra) = meta.ra_obj {
         primary.header.set_f64("RA_NOM", ra, "[deg] Nominal RA");
     }
@@ -636,8 +668,13 @@ pub fn write_format_a_event_fits_with_channels(
     let layers: Vec<u8> = combined_events.iter().map(|e| e.layer).collect();
     let units: Vec<u8> = combined_events.iter().map(|e| e.detector_id).collect();
     let tlmax = (num_channels.max(1) as i64) - 1;
+    let hdu_name = if extname.trim().is_empty() {
+        "LAXPC_EVENTS"
+    } else {
+        extname.trim()
+    };
 
-    let mut ev_hdu = BinTableBuilder::new("LAXPC_EVENTS")
+    let mut ev_hdu = BinTableBuilder::new(hdu_name)
         .add_f64("TIME", Some("s"), times)
         .add_i16("Channel", Some("chan"), chans)
         .with_last_col_range(0, tlmax)
@@ -662,8 +699,8 @@ pub fn write_format_a_event_fits_with_channels(
 
     let starts: Vec<f64> = gti_utc.iter().map(|g| g.0).collect();
     let stops: Vec<f64> = gti_utc.iter().map(|g| g.1).collect();
-    let mut gti_hdu = build_gti_hdu("GTI", &starts, &stops, meta)
-        .map_err(|e| LaxpcError::Fits(e.to_string()))?;
+    let mut gti_hdu =
+        build_gti_hdu("GTI", &starts, &stops, meta).map_err(|e| LaxpcError::Fits(e.to_string()))?;
     gti_hdu.header.set_f64("MJDREF", 55197.0, "2010.0 UTC");
 
     let mut hdus = vec![primary, ev_hdu, gti_hdu];
@@ -716,7 +753,11 @@ pub fn write_spectrum_fits(
         .header_str("ANCRFILE", "NONE", "associated ancillary response file")
         .header_str("XFLT0001", "NONE", "XSPEC selection filter")
         .header_f64("DEADTIME", deadtime_sec, "[s] deadtime constant applied")
-        .header_str("FILTER", filter.anodes.filter_keyword(filter.single_only), "anode/event filter")
+        .header_str(
+            "FILTER",
+            filter.anodes.filter_keyword(filter.single_only),
+            "anode/event filter",
+        )
         .build()
         .map_err(|e| LaxpcError::Fits(e.to_string()))?;
 
@@ -749,6 +790,12 @@ pub fn write_lightcurve_fits(
 
     let mjd_obs = 55197.0 + meta.tstart / 86_400.0;
     let chanrang = format!("{} - {}", filter.pha_min, filter.pha_max);
+    let hduclas2 = if backapp { "NET" } else { "TOTAL" };
+    let hduclas2_comment = if backapp {
+        "background-subtracted net rate"
+    } else {
+        "total counts/rate"
+    };
 
     let mut lc_hdu = BinTableBuilder::new("RATE")
         .add_f64("TIME", Some("s"), lc.time_utc.clone())
@@ -757,7 +804,7 @@ pub fn write_lightcurve_fits(
         .add_f64("FRACEXP", None, lc.fracexp.clone())
         .header_str("HDUCLASS", "OGIP", "format conforms to OGIP")
         .header_str("HDUCLAS1", "LIGHTCURVE", "dataset contains a light curve")
-        .header_str("HDUCLAS2", "TOTAL", "total counts/rate")
+        .header_str("HDUCLAS2", hduclas2, hduclas2_comment)
         .header_str("HDUCLAS3", "RATE", "data stored as count rate")
         .header_str("HDUVERS", "1.2.1", "OGIP version")
         .header_f64("TIMEDEL", lc.tbin, "[s] time bin size")
@@ -770,7 +817,11 @@ pub fn write_lightcurve_fits(
         .header_bool("DEADAPP", true, "deadtime correction applied")
         .header_bool("VIGNAPP", true, "vignetting correction applied")
         .header_str("CHANRANG", &chanrang, "1024-scale channel range")
-        .header_str("FILTER", filter.anodes.filter_keyword(filter.single_only), "anode/event filter")
+        .header_str(
+            "FILTER",
+            filter.anodes.filter_keyword(filter.single_only),
+            "anode/event filter",
+        )
         .build()
         .map_err(|e| LaxpcError::Fits(e.to_string()))?;
 
@@ -796,8 +847,8 @@ pub fn write_gti_fits(path: &Path, gti_utc: &[(f64, f64)], meta: &OgipMeta) -> R
 
     let starts: Vec<f64> = gti_utc.iter().map(|g| g.0).collect();
     let stops: Vec<f64> = gti_utc.iter().map(|g| g.1).collect();
-    let mut gti_hdu = build_gti_hdu("GTI", &starts, &stops, meta)
-        .map_err(|e| LaxpcError::Fits(e.to_string()))?;
+    let mut gti_hdu =
+        build_gti_hdu("GTI", &starts, &stops, meta).map_err(|e| LaxpcError::Fits(e.to_string()))?;
     gti_hdu.header.set_f64("MJDREF", 55197.0, "2010.0 UTC");
 
     let mut hdus = vec![primary, gti_hdu];
@@ -820,7 +871,9 @@ pub fn write_orbit_fits(
     let mut orb_hdu = build_orbit_hdu(time_utc, pos_km, vel_kms, meta)
         .map_err(|e| LaxpcError::Fits(e.to_string()))?;
     orb_hdu.header.set_f64("MJDREF", 55197.0, "2010.0 UTC");
-    orb_hdu.header.set_str("MISSION", "ASTROSAT", "mission name");
+    orb_hdu
+        .header
+        .set_str("MISSION", "ASTROSAT", "mission name");
     orb_hdu.header.set_f64("TIMEDEL", 1.0, "[s] orbit cadence");
 
     let mut hdus = vec![primary, orb_hdu];
@@ -828,7 +881,12 @@ pub fn write_orbit_fits(
 }
 
 /// Write ASCII TIFR-compatible `.pha` spectrum table (channel + A1..A10 + A1-A7 sum).
-pub fn write_ascii_pha(path: &Path, spec: &LaxpcSpectrum, mission_day: i32, single_only: bool) -> Result<()> {
+pub fn write_ascii_pha(
+    path: &Path,
+    spec: &LaxpcSpectrum,
+    mission_day: i32,
+    single_only: bool,
+) -> Result<()> {
     let file = File::create(path)?;
     let mut w = BufWriter::new(file);
     let iev = if single_only { 1 } else { 2 };

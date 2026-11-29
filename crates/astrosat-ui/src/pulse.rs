@@ -12,7 +12,7 @@ use astrosat_laxpc::types::{utc_to_mission_day, LaxpcUnit};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::http_util::{resolve_existing_file, ApiError, ApiResult};
+use crate::http_util::{resolve_existing_dir, resolve_existing_file, ApiError, ApiResult};
 use crate::science::{
     detect_laxpc_unit, extract_gtis, find_laxpc_channel_map, header_f64_any, header_str_any,
     open_fits_clean,
@@ -113,6 +113,7 @@ pub struct PulseSearchResponse {
 pub fn handle_pulse_search(
     req: &PulseSearchRequest,
     data_dir: &Path,
+    allowed_dirs: &[PathBuf],
 ) -> ApiResult<PulseSearchResponse> {
     let t0_wall = Instant::now();
 
@@ -155,7 +156,7 @@ pub fn handle_pulse_search(
         }
     }
 
-    let path = resolve_existing_file(&req.path, data_dir)?;
+    let path = resolve_existing_file(&req.path, data_dir, allowed_dirs)?;
     let (hdu_used, mut times) = load_filtered_event_times(
         &path,
         req.hdu.as_deref(),
@@ -175,7 +176,7 @@ pub fn handle_pulse_search(
     }
 
     if let Some(gti_raw) = req.gti.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let gti_path = resolve_existing_file(gti_raw, data_dir)?;
+        let gti_path = resolve_existing_file(gti_raw, data_dir, allowed_dirs)?;
         let gti = load_gti_set(&gti_path)?;
         times.retain(|&t| gti.contains(t));
         if times.len() < 4 {
@@ -399,6 +400,7 @@ struct LoadedEventInput {
 pub fn handle_pulse_multiband(
     req: &MultibandRequest,
     data_dir: &Path,
+    allowed_dirs: &[PathBuf],
 ) -> ApiResult<MultibandResponse> {
     let t0_wall = Instant::now();
 
@@ -434,7 +436,9 @@ pub fn handle_pulse_multiband(
         )));
     }
     if req.inputs.is_empty() {
-        return Err(ApiError::bad_request("inputs must contain at least one file"));
+        return Err(ApiError::bad_request(
+            "inputs must contain at least one file",
+        ));
     }
 
     // Validate band parameters before loading files
@@ -489,7 +493,7 @@ pub fn handle_pulse_multiband(
     let mut global_tmax = f64::NEG_INFINITY;
 
     for inp in &req.inputs {
-        let loaded = load_multiband_input(inp, data_dir)?;
+        let loaded = load_multiband_input(inp, data_dir, allowed_dirs)?;
         for &t in &loaded.times {
             if t < global_tmin {
                 global_tmin = t;
@@ -517,15 +521,8 @@ pub fn handle_pulse_multiband(
     // Fold every input's bands in parallel using single-pass rayon chunk reduction
     let mut band_results: Vec<BandProfileResult> = Vec::new();
     for loaded in &loaded_inputs {
-        let folded = fold_input_bands_parallel(
-            loaded,
-            epoch,
-            req.freq_hz,
-            fdot,
-            fddot,
-            nbins,
-            harmonics,
-        );
+        let folded =
+            fold_input_bands_parallel(loaded, epoch, req.freq_hz, fdot, fddot, nbins, harmonics);
         band_results.extend(folded);
     }
 
@@ -541,8 +538,7 @@ pub fn handle_pulse_multiband(
                 b.phase_lag_ms = 0.0;
                 b.xcorr_peak = 1.0;
             } else if b.num_events > 0 {
-                let (lag_cycles, xcorr_peak) =
-                    circular_xcorr_phase_lag(&ref_profile, &b.counts);
+                let (lag_cycles, xcorr_peak) = circular_xcorr_phase_lag(&ref_profile, &b.counts);
                 b.phase_lag_cycles = lag_cycles;
                 b.phase_lag_ms = lag_cycles * period_sec * 1000.0;
                 b.xcorr_peak = xcorr_peak;
@@ -568,8 +564,9 @@ pub fn handle_pulse_multiband(
 fn load_multiband_input(
     spec: &MultibandInputSpec,
     data_dir: &Path,
+    allowed_dirs: &[PathBuf],
 ) -> ApiResult<LoadedEventInput> {
-    let path = resolve_existing_file(&spec.path, data_dir)?;
+    let path = resolve_existing_file(&spec.path, data_dir, allowed_dirs)?;
     let fits = open_fits_clean(&path)?;
     let target_hdus = select_event_hdus(&fits, spec.hdu.as_deref(), &path)?;
 
@@ -577,10 +574,9 @@ fn load_multiband_input(
         .bands
         .iter()
         .any(|b| b.emin_kev.is_some() || b.emax_kev.is_some());
-    let need_chan = spec
-        .bands
-        .iter()
-        .any(|b| b.pi_min.is_some() || b.pi_max.is_some() || b.chan_min.is_some() || b.chan_max.is_some());
+    let need_chan = spec.bands.iter().any(|b| {
+        b.pi_min.is_some() || b.pi_max.is_some() || b.chan_min.is_some() || b.chan_max.is_some()
+    });
     let need_unit = spec.bands.iter().any(|b| b.unit.is_some());
     let need_layer = spec.bands.iter().any(|b| b.layer.is_some());
     let want_weights = spec.use_weights.unwrap_or(false);
@@ -603,9 +599,19 @@ fn load_multiband_input(
             .any(|(_, name)| name.to_ascii_uppercase().contains("LAXPC"));
     let is_czti = inst_up.contains("CZTI")
         || fname_lo.contains("czt")
-        || target_hdus.iter().any(|(_, name)| matches!(name.as_str(), "Q0" | "Q1" | "Q2" | "Q3"));
+        || target_hdus
+            .iter()
+            .any(|(_, name)| matches!(name.as_str(), "Q0" | "Q1" | "Q2" | "Q3"));
 
-    let caldb_explicit = spec.caldb.as_deref().map(PathBuf::from);
+    let caldb_explicit = match spec
+        .caldb
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(resolve_existing_dir(Some(raw), data_dir, allowed_dirs)?),
+        None => None,
+    };
     let ndays = tstart_hdr.map(utc_to_mission_day).unwrap_or(100.0);
     let laxpc_maps: [Option<ChannelMap>; 3] = if need_energy && is_laxpc {
         [
@@ -619,7 +625,8 @@ fn load_multiband_input(
     } else {
         [None, None, None]
     };
-    let default_laxpc_unit = detect_laxpc_unit(detnam.as_deref(), &fname_lo).unwrap_or(LaxpcUnit::Lxp10);
+    let default_laxpc_unit =
+        detect_laxpc_unit(detnam.as_deref(), &fname_lo).unwrap_or(LaxpcUnit::Lxp10);
 
     let mut all_times = Vec::new();
     let mut all_energies: Option<Vec<f32>> = if need_energy { Some(Vec::new()) } else { None };
@@ -757,10 +764,7 @@ fn load_multiband_input(
 
         let weight_vec = if want_weights && bt.column_index("WEIGHT").is_some() {
             any_weights = true;
-            Some(
-                bt.read_col_f64("WEIGHT")
-                    .unwrap_or_else(|_| vec![1.0; n]),
-            )
+            Some(bt.read_col_f64("WEIGHT").unwrap_or_else(|_| vec![1.0; n]))
         } else {
             None
         };
@@ -977,9 +981,8 @@ fn fold_input_bands_parallel(
         .map(|chunk_idx| {
             let start = chunk_idx * FOLD_CHUNK_SIZE;
             let end = (start + FOLD_CHUNK_SIZE).min(n_ev);
-            let mut local: Vec<BandAccum> = (0..nb)
-                .map(|_| BandAccum::new(nbins, harmonics))
-                .collect();
+            let mut local: Vec<BandAccum> =
+                (0..nb).map(|_| BandAccum::new(nbins, harmonics)).collect();
 
             for i in start..end {
                 let t = loaded.times[i];
@@ -1029,9 +1032,7 @@ fn fold_input_bands_parallel(
         .collect();
 
     // Deterministic ordered merge across chunks
-    let mut merged: Vec<BandAccum> = (0..nb)
-        .map(|_| BandAccum::new(nbins, harmonics))
-        .collect();
+    let mut merged: Vec<BandAccum> = (0..nb).map(|_| BandAccum::new(nbins, harmonics)).collect();
     for chunk in &chunk_accums {
         for (dst, src) in merged.iter_mut().zip(chunk.iter()) {
             dst.merge(src);
@@ -1066,10 +1067,7 @@ fn fold_input_bands_parallel(
             let (normalized, normalized_errors) = if mean_c.abs() > 1e-15 {
                 (
                     counts.iter().map(|&c| c / mean_c).collect::<Vec<_>>(),
-                    errors
-                        .iter()
-                        .map(|&e| e / mean_c.abs())
-                        .collect::<Vec<_>>(),
+                    errors.iter().map(|&e| e / mean_c.abs()).collect::<Vec<_>>(),
                 )
             } else {
                 (vec![0.0; nbins], vec![0.0; nbins])

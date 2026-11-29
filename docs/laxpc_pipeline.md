@@ -1,6 +1,6 @@
 # AstroSat LAXPC Pipeline (`astrosat-laxpc`)
 
-`astrosat-laxpc` is a pure-Rust, `rayon`-parallelized implementation of the AstroSat LAXPC Level-1 to Level-2 reduction pipeline for all three proportional counter units (**LAXPC10** / `lxp1`, **LAXPC20** / `lxp2`, **LAXPC30** / `lxp3`). It preserves bit-level compatibility with TIFR `LaxpcSoft v3.4.6` (`laxpcl1.f` and `backshiftv3.f`) while removing fixed-size Fortran array limits, `call system('rm ...')` shell calls, byte-swapping fragility, and interactive `.inp` prompts.
+`astrosat-laxpc` is a pure-Rust, `rayon`-parallelized implementation of the AstroSat LAXPC Level-1 to Level-2 reduction pipeline for all three proportional counter units (**LAXPC10** / `lxp1`, **LAXPC20** / `lxp2`, **LAXPC30** / `lxp3`). It preserves bit-level compatibility with TIFR `LaxpcSoft v3.4.6` (`laxpcl1.f` and `backshiftv3.f`) while removing fixed-size Fortran array limits, `call system('rm ...')` shell calls, host endianness assumptions, and interactive `.inp` prompts.
 
 ---
 

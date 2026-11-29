@@ -6,7 +6,7 @@ This guide maps legacy AstroSat **CZTI Pipeline v3.0.1**, **LaxpcSoft v3.4.6**, 
 
 ## 1. CZTI Pipeline v3.0.1 $\to$ `astrosat czti run`
 
-### 1.1 Eliminating Build & Environment Fragility
+### 1.1 Removing External Build & Environment Dependencies
 The legacy `czti_pipeline` (`README`, `InstallLibs`, `czti/makefile.common`) requires:
 * Running `./InstallLibs` to configure, build, and install three bundled C/C++ libraries from source (`LIBS/glog_modified-0.3.2`, `LIBS/cfitsio`, and `LIBS/pil`), injecting `CXXFLAGS="-fpermissive"` and `-std=c++14` / `-std=c++1y` workarounds for modern GCC.
 * Compiling 15+ separate C++/Fortran/C binaries (`make` in `czti/`) and setting 7+ shell environment variables (`as1czt`, `PFILES`, `PATH`, `GLOG_log_dir`, `CZTI_templates`, `LD_LIBRARY_PATH`, `PYTHONPATH`, `CALDB`, plus `ulimit -s 65532`).
@@ -42,11 +42,11 @@ Legacy `cztpipeline` prompts or parses `cztpipeline.par` parameters (`entrystage
 threads = 16
 
 [czti]
-l1_m0_file = "/mnt/d/ISRO/data/sample/czti/czti_sample_data/20160331_T01_112T01_9000000406_level1/modeM0/AS1T01_112T01_9000000406cztM0_level1.fits"
-l1_ss_file = "/mnt/d/ISRO/data/sample/czti/czti_sample_data/20160331_T01_112T01_9000000406_level1/modeSS/AS1T01_112T01_9000000406cztSS_level1.fits"
-tct_file = "/mnt/d/ISRO/data/sample/czti/czti_sample_data/20160331_T01_112T01_9000000406_level1/aux/AS1T01_112T01_9000000406czt_level1.tct"
-mkf_file = "/mnt/d/ISRO/data/sample/czti/czti_sample_data/20160331_T01_112T01_9000000406_level1/AS1T01_112T01_9000000406czt_level2.mkf"
-caldb_dir = "/mnt/d/ISRO/data/caldb/czti"
+l1_m0_file = "<DATA_DIR>/sample/czti/czti_sample_data/20160331_T01_112T01_9000000406_level1/modeM0/AS1T01_112T01_9000000406cztM0_level1.fits"
+l1_ss_file = "<DATA_DIR>/sample/czti/czti_sample_data/20160331_T01_112T01_9000000406_level1/modeSS/AS1T01_112T01_9000000406cztSS_level1.fits"
+tct_file = "<DATA_DIR>/sample/czti/czti_sample_data/20160331_T01_112T01_9000000406_level1/aux/AS1T01_112T01_9000000406czt_level1.tct"
+mkf_file = "<DATA_DIR>/sample/czti/czti_sample_data/20160331_T01_112T01_9000000406_level1/AS1T01_112T01_9000000406czt_level2.mkf"
+caldb_dir = "<CALDB_DIR>/czti"
 output_dir = "./czti_out"
 entry_stage = 1
 exit_stage = 3
@@ -84,9 +84,9 @@ Legacy `laxpcl1.f` and `backshiftv3.f` (`readme.laxpcl1`, `readme.backshiftv3`, 
 threads = 16
 
 [laxpc]
-input_dir = "/mnt/d/ISRO/data/sample/laxpc_l1/20160107_G02_010T01_9000000252_level1"
+input_dir = "<DATA_DIR>/sample/laxpc_l1/20160107_G02_010T01_9000000252_level1"
 output_dir = "./laxpc_out"
-caldb_dir = "/mnt/d/ISRO/data/caldb/laxpc"
+caldb_dir = "<CALDB_DIR>/laxpc"
 units = ["lxp1", "lxp2", "lxp3"]
 tbin = 1.0
 deadtime_sec = 0.000043
@@ -103,7 +103,7 @@ Run with `astrosat laxpc run --config laxpc.toml`.
 ## 3. `as1bary` + `preplaxbary` + HEASoft $\to$ `astrosat bary`
 
 ### 3.1 Why Legacy `as1bary` Needed HEASoft & `preplaxbary`
-Inspecting `as1bary`'s `axBary.c`, `clock.c`, and `README` reveals why legacy barycentric correction required brittle setup:
+Inspecting `as1bary`'s `axBary.c`, `clock.c`, and `README` documents the environment and header prerequisites of the legacy workflow:
 1. **HEASoft Dependency**: `as1bary` links against HEASoft (`Makefile` uses `HD_CTASK`, `HD_STD_CLIBS`, `cfitsio`) and requires `$HEADAS/headas-init.sh` plus `$TIMING_DIR` / `$ASC_DATA` containing `tai-utc.dat` and `JPLEPH.405`/`JPLEPH.200`.
 2. **The `RA_NOM` / `MJDREFI` Bug (`axBary.c:295-302`)**: If `RA_NOM`/`DEC_NOM` is missing in the principal HDU, `axBary.c` falls back to `RA_PNT`/`DEC_PNT` and explicitly resets `mjdrefi = 0.0`, then aborts if `EQUINOX != 2000.0` or `RADECSYS` is missing. Legacy LAXPC Level-2 event files often lacked `MJDREFI` in HDU 0 or `RA_NOM`/`RADECSYS`, forcing users to run `preplaxbary` (or manual `fparkey`/`fthedit`) before `as1bary`.
 3. **In-Place File Mutation & Edge-Case Bugs**: Omitting `-o outputfile` in `as1bary` overwrites the input event file in place; `clock.c` drops small non-zero `TIMEZERO` offsets, and `axBary.c` double-counts `+66.184 s` when formatting `DATE-OBS`/`DATE-END`.

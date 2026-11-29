@@ -81,8 +81,8 @@ impl TctTable {
 
         let sps_time = bt.read_col_f64(&sps_col)?;
         let inst_time = bt.read_col_f64(&inst_col)?;
-        let sps_obt = find_first_col(&bt, &["SPS_OBT", "OBT"])
-            .and_then(|c| bt.read_col_f64(&c).ok());
+        let sps_obt =
+            find_first_col(&bt, &["SPS_OBT", "OBT"]).and_then(|c| bt.read_col_f64(&c).ok());
 
         if sps_time.len() < 2 {
             return Err(CoreError::InvalidTct(format!(
@@ -349,7 +349,9 @@ impl LaxpcTct {
             .collect();
 
         if raw.len() < 2 {
-            return Err(CoreError::InvalidTct("LAXPC TCT has < 2 finite rows".into()));
+            return Err(CoreError::InvalidTct(
+                "LAXPC TCT has < 2 finite rows".into(),
+            ));
         }
 
         // Find the first valid anchor pair whose ratio is within (1.000, 1.001].

@@ -21,7 +21,7 @@ use astrosat_fits::{
     write_fits, BinTableBuilder, FitsFile, Hdu, ImageBuilder, OgipMeta, ResponseMatrixData,
     SpectrumData, SpectrumMeta, WcsParams,
 };
-use astrosat_ui::{UiConfig, UiServer};
+use astrosat_ui::{UiConfig, UiServer, UiServerOptions};
 use serde_json::{json, Value};
 use tempfile::tempdir;
 
@@ -59,7 +59,9 @@ fn http_request_with_headers(
     } else {
         format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
     };
-    stream.write_all(req.as_bytes()).expect("write HTTP request");
+    stream
+        .write_all(req.as_bytes())
+        .expect("write HTTP request");
     stream.flush().expect("flush HTTP request");
 
     read_http_response(&mut stream)
@@ -202,6 +204,16 @@ fn url_encode(s: &str) -> String {
     out
 }
 
+fn test_data_root() -> Option<PathBuf> {
+    let raw = std::env::var_os("ASTROSAT_TEST_DATA")?;
+    let p = PathBuf::from(raw);
+    if p.is_dir() {
+        Some(p)
+    } else {
+        None
+    }
+}
+
 fn spawn_test_server(data_dir: &Path) -> UiServer {
     UiServer::spawn(UiConfig {
         host: "127.0.0.1".into(),
@@ -211,6 +223,23 @@ fn spawn_test_server(data_dir: &Path) -> UiServer {
         threads: Some(2),
     })
     .expect("spawn UiServer on ephemeral port 127.0.0.1:0")
+}
+
+fn spawn_test_server_with_allowed(data_dir: &Path, allowed_dirs: &[&Path]) -> UiServer {
+    UiServer::spawn_with_options(
+        UiConfig {
+            host: "127.0.0.1".into(),
+            port: 0,
+            data_dir: data_dir.to_path_buf(),
+            open_browser: false,
+            threads: Some(2),
+        },
+        UiServerOptions {
+            allowed_dirs: allowed_dirs.iter().map(|p| p.to_path_buf()).collect(),
+            auth_token: None,
+        },
+    )
+    .expect("spawn UiServer with allowed_dirs on ephemeral port 127.0.0.1:0")
 }
 
 fn poll_job_until_done(addr: SocketAddr, job_id: &str, timeout_secs: u64) -> Value {
@@ -230,7 +259,11 @@ fn poll_job_until_done(addr: SocketAddr, job_id: &str, timeout_secs: u64) -> Val
 fn submit_and_wait(addr: SocketAddr, req_body: &Value, timeout_secs: u64) -> Value {
     let payload = serde_json::to_string(req_body).unwrap();
     let r = http_request(addr, "POST", "/api/jobs/run", Some(&payload));
-    assert_eq!(r.status, 202, "expected 202 job spawn, got {}: {}", r.status, r.body);
+    assert_eq!(
+        r.status, 202,
+        "expected 202 job spawn, got {}: {}",
+        r.status, r.body
+    );
     let spawned: Value = serde_json::from_str(&r.body).unwrap();
     let id = spawned["id"].as_str().expect("job id");
     poll_job_until_done(addr, id, timeout_secs)
@@ -251,7 +284,11 @@ fn find_astrosat_binary() -> PathBuf {
             return p;
         }
     }
-    let exe_name = if cfg!(windows) { "astrosat.exe" } else { "astrosat" };
+    let exe_name = if cfg!(windows) {
+        "astrosat.exe"
+    } else {
+        "astrosat"
+    };
     let mut candidates = Vec::new();
     if let Ok(tdir) = std::env::var("CARGO_TARGET_DIR") {
         let base = PathBuf::from(tdir);
@@ -265,14 +302,11 @@ fn find_astrosat_binary() -> PathBuf {
     candidates.push(workspace_root.join("target").join("release").join(exe_name));
     candidates.push(workspace_root.join("target").join("debug").join(exe_name));
 
-    let newest = candidates
-        .iter()
-        .filter(|c| c.is_file())
-        .max_by_key(|c| {
-            std::fs::metadata(c)
-                .and_then(|m| m.modified())
-                .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
-        });
+    let newest = candidates.iter().filter(|c| c.is_file()).max_by_key(|c| {
+        std::fs::metadata(c)
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
+    });
     if let Some(best) = newest {
         return best.clone();
     }
@@ -399,7 +433,8 @@ fn write_synthetic_czti_pha_512(
     if let Some(q) = quad_id {
         spec.header.set_i64("QUADID", q, "Quadrant ID");
     }
-    spec.header.set_str("MASKWT", "YES", "Mask weighting applied");
+    spec.header
+        .set_str("MASKWT", "YES", "Mask weighting applied");
     spec.header.set_str("GTITYPE", "QUAD", "GTI type");
 
     // Also include EBOUNDS so `/api/spectrum` can map energy
@@ -747,7 +782,15 @@ fn e2e_harness_health_security_and_dataset_paths() {
     assert_eq!(hv["status"], "ok");
 
     // 2. Currently served static assets remain 100% offline (zero external URLs)
-    for route in ["/", "/studio", "/studio/studio.css", "/studio/studio.js", "/styles.css", "/charts.js", "/app.js"] {
+    for route in [
+        "/",
+        "/studio",
+        "/studio/studio.css",
+        "/studio/studio.js",
+        "/styles.css",
+        "/charts.js",
+        "/app.js",
+    ] {
         let r = http_request(addr, "GET", route, None);
         assert_eq!(r.status, 200, "static route {route} failed");
         assert_offline_asset(&r.body, route);
@@ -764,13 +807,21 @@ fn e2e_harness_health_security_and_dataset_paths() {
     ];
     for route in bad_gets {
         let r = http_request(addr, "GET", route, None);
-        assert!((400..500).contains(&r.status), "route {route} returned {}", r.status);
+        assert!(
+            (400..500).contains(&r.status),
+            "route {route} returned {}",
+            r.status
+        );
         let j: Value = serde_json::from_str(&r.body).expect("4xx must be JSON");
         assert!(j["error"].is_string());
     }
 
     // 4. Method mismatch returns 405 JSON (GET /api/jobs/run hits /api/jobs/{id} -> 404/405 JSON)
-    for post_route in ["/api/cli-preview", "/api/pulse/search", "/api/pulse/multiband"] {
+    for post_route in [
+        "/api/cli-preview",
+        "/api/pulse/search",
+        "/api/pulse/multiband",
+    ] {
         let r = http_request(addr, "GET", post_route, None);
         assert_eq!(r.status, 405, "GET {post_route} should return 405");
         let j: Value = serde_json::from_str(&r.body).unwrap();
@@ -785,28 +836,25 @@ fn e2e_harness_health_security_and_dataset_paths() {
     let j_jobs_run: Value = serde_json::from_str(&r_jobs_run.body).unwrap();
     assert!(j_jobs_run["error"].is_string());
 
-    // 5. Verify Tier-4 AstroSat dataset paths if ASTROSAT_TEST_DATA is set
-    if let Ok(data_root_str) = std::env::var("ASTROSAT_TEST_DATA") {
-        let data_root = Path::new(&data_root_str);
-        if data_root.is_dir() {
-            let required = [
-                "sample/czti_2018/20181014_C04_007T02_9000002432_level2/czti/modeM0/AS1C04_007T02_9000002432cztM0_level2_quad_clean_Q0.pha",
-                "sample/czti_2018/20181014_C04_007T02_9000002432_level2/czti/modeM0/AS1C04_007T02_9000002432cztM0_level2_quad_clean_Q0.rsp",
-                "ref_src/laxpc/backlxp20jan16.pha",
-                "sample/laxpc_l2/20160107_G02_010T01_9000000252_level2/laxpc/01509/lxp2/modeEA/AS1G02_010T01_9000000252lxp2EA_level2.fits",
-                "sample/czti/czti_sample_data/20160331_T01_112T01_9000000406_level1",
-                "sample/czti/czti_sample_data/20160331_T01_112T01_9000000406_level1/AS1T01_112T01_9000000406czt_level2.mkf",
-                "sample/czti/czti_sample_data/20160331_T01_112T01_9000000406_level2/modeM0/AS1T01_112T01_9000000406czt_level2_quad_clean.evt",
-                "sample/czti/czti_sample_data/20160331_T01_112T01_9000000406_level2/modeM0/AS1T01_112T01_9000000406czt_level2.gti",
-                "sample/czti/czti_sample_data/20160331_T01_112T01_9000000406_level2/modeM0/AS1T01_112T01_9000000406cztM0_level2_quad_clean.img_Q0",
-                "sample/czti_orb/AS1T01_112T01_9000000406czt_level1.orb",
-                "caldb/czti",
-                "ephem/JPLEPH.405",
-            ];
-            for rel in required {
-                let p = data_root.join(rel);
-                assert!(p.exists(), "missing Tier-4 dataset path: {}", p.display());
-            }
+    // 5. Verify Tier-4 AstroSat dataset paths if ASTROSAT_TEST_DATA exists
+    if let Some(data_root) = test_data_root() {
+        let required = [
+            "sample/czti_2018/20181014_C04_007T02_9000002432_level2/czti/modeM0/AS1C04_007T02_9000002432cztM0_level2_quad_clean_Q0.pha",
+            "sample/czti_2018/20181014_C04_007T02_9000002432_level2/czti/modeM0/AS1C04_007T02_9000002432cztM0_level2_quad_clean_Q0.rsp",
+            "ref_src/laxpc/backlxp20jan16.pha",
+            "sample/laxpc_l2/20160107_G02_010T01_9000000252_level2/laxpc/01509/lxp2/modeEA/AS1G02_010T01_9000000252lxp2EA_level2.fits",
+            "sample/czti/czti_sample_data/20160331_T01_112T01_9000000406_level1",
+            "sample/czti/czti_sample_data/20160331_T01_112T01_9000000406_level1/AS1T01_112T01_9000000406czt_level2.mkf",
+            "sample/czti/czti_sample_data/20160331_T01_112T01_9000000406_level2/modeM0/AS1T01_112T01_9000000406czt_level2_quad_clean.evt",
+            "sample/czti/czti_sample_data/20160331_T01_112T01_9000000406_level2/modeM0/AS1T01_112T01_9000000406czt_level2.gti",
+            "sample/czti/czti_sample_data/20160331_T01_112T01_9000000406_level2/modeM0/AS1T01_112T01_9000000406cztM0_level2_quad_clean.img_Q0",
+            "sample/czti_orb/AS1T01_112T01_9000000406czt_level1.orb",
+            "caldb/czti",
+            "ephem/JPLEPH.405",
+        ];
+        for rel in required {
+            let p = data_root.join(rel);
+            assert!(p.exists(), "missing Tier-4 dataset path: {}", p.display());
         }
     }
 
@@ -869,7 +917,10 @@ fn e2e_harness_baseline_science_and_bary_roundtrip() {
     let lc_r = http_request(
         addr,
         "GET",
-        &format!("/api/lightcurve?path={}&rebin=2", url_encode(&lc_path.to_string_lossy())),
+        &format!(
+            "/api/lightcurve?path={}&rebin=2",
+            url_encode(&lc_path.to_string_lossy())
+        ),
         None,
     );
     assert_eq!(lc_r.status, 200);
@@ -879,7 +930,10 @@ fn e2e_harness_baseline_science_and_bary_roundtrip() {
     let img_r = http_request(
         addr,
         "GET",
-        &format!("/api/image?path={}", url_encode(&img_path.to_string_lossy())),
+        &format!(
+            "/api/image?path={}",
+            url_encode(&img_path.to_string_lossy())
+        ),
         None,
     );
     assert_eq!(img_r.status, 200);
@@ -932,7 +986,10 @@ fn e2e_harness_baseline_science_and_bary_roundtrip() {
         }),
         20,
     );
-    assert_eq!(job_done["status"], "succeeded", "bary job failed: {job_done}");
+    assert_eq!(
+        job_done["status"], "succeeded",
+        "bary job failed: {job_done}"
+    );
     let f = FitsFile::open(&bary_out).unwrap();
     assert_eq!(f.hdu(0).unwrap().header().get_str("TIMESYS"), Some("TDB"));
     let _ = TAU;
@@ -1012,7 +1069,9 @@ open_browser = false
     assert_eq!(v1["config"]["bary"]["orbit_file"], "/data/sat.orb");
     assert!((v1["config"]["bary"]["ra_deg"].as_f64().unwrap() - 83.6331).abs() < 1e-9);
     assert!((v1["config"]["timing"]["fddot"].as_f64().unwrap() - 1.2e-20).abs() < 1e-26);
-    let canonical = v1["canonical_toml"].as_str().expect("canonical_toml string");
+    let canonical = v1["canonical_toml"]
+        .as_str()
+        .expect("canonical_toml string");
     assert!(!canonical.is_empty());
 
     // T1-F1-03 & T1-F1-04 & T1-F1-05: Escapes, underscores, dotted keys
@@ -1049,7 +1108,23 @@ timing.nbins = 32
     assert_eq!(v3["config"]["threads"], 3);
     assert_eq!(v3["config"]["bary"]["frame"], "fk5");
 
-    // T1-F2-04: Raw text/plain & application/toml body
+    // T1-F2-04: JSON Content-Type with charset succeeds; raw text/plain & application/toml return 415
+    let r4_cs = http_request_with_headers(
+        addr,
+        "POST",
+        "/api/config/parse",
+        Some("application/json; charset=utf-8"),
+        Some(&json!({ "toml": "threads = 2\n[timing]\nharmonics = 4\n" }).to_string()),
+    );
+    assert_eq!(
+        r4_cs.status, 200,
+        "application/json; charset=utf-8 failed: {}",
+        r4_cs.body
+    );
+    let v4: Value = serde_json::from_str(&r4_cs.body).unwrap();
+    assert_eq!(v4["config"]["threads"], 2);
+    assert_eq!(v4["config"]["timing"]["harmonics"], 4);
+
     for ct in ["text/plain", "application/toml"] {
         let r4 = http_request_with_headers(
             addr,
@@ -1058,10 +1133,11 @@ timing.nbins = 32
             Some(ct),
             Some("threads = 2\n[timing]\nharmonics = 4\n"),
         );
-        assert_eq!(r4.status, 200, "raw {ct} failed: {}", r4.body);
-        let v4: Value = serde_json::from_str(&r4.body).unwrap();
-        assert_eq!(v4["config"]["threads"], 2);
-        assert_eq!(v4["config"]["timing"]["harmonics"], 4);
+        assert_eq!(
+            r4.status, 415,
+            "raw {ct} should return 415, got {}: {}",
+            r4.status, r4.body
+        );
     }
 
     // T1-F2-05: Round-trip re-parse of canonical_toml
@@ -1088,11 +1164,20 @@ fn tier1_f3_studio_default_and_classic_routing() {
 
     // T1-F3-01: Studio entrypoint aliases
     let mut studio_bodies = Vec::new();
-    for route in ["/", "/index.html", "/studio", "/studio/", "/studio/index.html"] {
+    for route in [
+        "/",
+        "/index.html",
+        "/studio",
+        "/studio/",
+        "/studio/index.html",
+    ] {
         let r = http_request(addr, "GET", route, None);
         assert_eq!(r.status, 200, "Studio route {route} failed");
         assert!(r.content_type.contains("text/html"));
-        assert!(r.body.contains("/studio/studio.js"), "{route} must serve Studio");
+        assert!(
+            r.body.contains("/studio/studio.js"),
+            "{route} must serve Studio"
+        );
         assert!(r.body.contains("/classic"), "{route} must link to /classic");
         assert_offline_asset(&r.body, route);
         studio_bodies.push(r.body);
@@ -1121,7 +1206,10 @@ fn tier1_f3_studio_default_and_classic_routing() {
         assert!(r.body.contains("/app.js"), "{route} must serve Classic");
         assert!(r.body.contains("version-pill"));
         assert!(r.body.contains("runner-autofill"));
-        assert!(r.body.contains("href=\"/\""), "{route} must link back to Studio /");
+        assert!(
+            r.body.contains("href=\"/\""),
+            "{route} must link back to Studio /"
+        );
         assert_offline_asset(&r.body, route);
         classic_bodies.push(r.body);
     }
@@ -1141,7 +1229,10 @@ fn tier1_f3_studio_default_and_classic_routing() {
         assert_eq!(b.status, 200);
         assert!(a.content_type.contains(ct));
         assert!(b.content_type.contains(ct));
-        assert_eq!(a.body, b.body, "{root_route} and {classic_route} must match");
+        assert_eq!(
+            a.body, b.body,
+            "{root_route} and {classic_route} must match"
+        );
         assert_offline_asset(&a.body, root_route);
     }
 
@@ -1254,11 +1345,26 @@ fn tier1_f4_czti_addspec_backend_coadd_and_ogip() {
     let f_avg = FitsFile::open(&out_pha_avg).unwrap();
     let avg_shdu = f_avg.hdu_by_name("SPECTRUM").unwrap();
     let exp_avg = avg_shdu.header().get_f64("EXPOSURE").unwrap();
-    assert!((exp_avg - 150.0).abs() < 1e-6, "expected avg exp 150, got {exp_avg}");
-    let avg_counts = avg_shdu.as_bintable().unwrap().read_col_f64("COUNTS").unwrap();
+    assert!(
+        (exp_avg - 150.0).abs() < 1e-6,
+        "expected avg exp 150, got {exp_avg}"
+    );
+    let avg_counts = avg_shdu
+        .as_bintable()
+        .unwrap()
+        .read_col_f64("COUNTS")
+        .unwrap();
     assert_eq!(avg_counts.len(), 512);
-    assert!((avg_counts[20] - 25.0).abs() < 1e-6, "expected c1[20]+c2[20]=25, got {}", avg_counts[20]);
-    assert!((avg_counts[0] - 5.0).abs() < 1e-6, "expected c1[0]+c2[0]=5, got {}", avg_counts[0]);
+    assert!(
+        (avg_counts[20] - 25.0).abs() < 1e-6,
+        "expected c1[20]+c2[20]=25, got {}",
+        avg_counts[20]
+    );
+    assert!(
+        (avg_counts[0] - 5.0).abs() < 1e-6,
+        "expected c1[0]+c2[0]=5, got {}",
+        avg_counts[0]
+    );
     assert!(j1["outputs"]
         .as_array()
         .unwrap()
@@ -1286,11 +1392,22 @@ fn tier1_f4_czti_addspec_backend_coadd_and_ogip() {
     let f_sum = FitsFile::open(&out_pha_sum).unwrap();
     let shdu = f_sum.hdu_by_name("SPECTRUM").unwrap();
     let exp_sum = shdu.header().get_f64("EXPOSURE").unwrap();
-    assert!((exp_sum - 300.0).abs() < 1e-6, "expected sum exp 300, got {exp_sum}");
+    assert!(
+        (exp_sum - 300.0).abs() < 1e-6,
+        "expected sum exp 300, got {exp_sum}"
+    );
     assert_eq!(shdu.header().get_str("RESPFILE"), Some("comb_sum.rsp"));
     let sum_counts = shdu.as_bintable().unwrap().read_col_f64("COUNTS").unwrap();
-    assert!((sum_counts[20] - 25.0).abs() < 1e-6, "expected c1[20]+c2[20]=25, got {}", sum_counts[20]);
-    assert!((sum_counts[0] - 5.0).abs() < 1e-6, "expected c1[0]+c2[0]=5, got {}", sum_counts[0]);
+    assert!(
+        (sum_counts[20] - 25.0).abs() < 1e-6,
+        "expected c1[20]+c2[20]=25, got {}",
+        sum_counts[20]
+    );
+    assert!(
+        (sum_counts[0] - 5.0).abs() < 1e-6,
+        "expected c1[0]+c2[0]=5, got {}",
+        sum_counts[0]
+    );
 
     let (_rmeta, comb_rsp) = astrosat_czti::fits_io::read_response_file(&out_rsp_sum).unwrap();
     let expected_area_bin0 = (100.0 * 10.0 + 200.0 * 20.0) / 300.0;
@@ -1330,7 +1447,10 @@ fn tier1_f4_czti_addspec_backend_coadd_and_ogip() {
     } else {
         25.0
     };
-    assert!((sp_ch20 - expected_sp20).abs() < 1e-4, "expected ch20={expected_sp20}, got {sp_ch20}");
+    assert!(
+        (sp_ch20 - expected_sp20).abs() < 1e-4,
+        "expected ch20={expected_sp20}, got {sp_ch20}"
+    );
 
     let val_r = http_request(
         addr,
@@ -1453,7 +1573,10 @@ fn tier1_f5_laxpc_backshift_backend_preview_metrics_and_pha() {
     assert!((s1["gain_ratio"].as_f64().unwrap() - 1.0).abs() < 1e-6);
     assert!((s1["secular_scale"].as_f64().unwrap() - 1.0).abs() < 1e-6);
     let rmf1 = s1["recommended_rmf"].as_str().unwrap();
-    assert!(rmf1.starts_with("lx10") && rmf1.ends_with(".rmf"), "unexpected rmf1={rmf1}");
+    assert!(
+        rmf1.starts_with("lx10") && rmf1.ends_with(".rmf"),
+        "unexpected rmf1={rmf1}"
+    );
 
     // T1-F5-04: FITS TSTART (day 500) vs bkg_pha (day 120) + explicit bkg_peak_ch + shifted .pha output
     let j2 = submit_and_wait(
@@ -1473,18 +1596,36 @@ fn tier1_f5_laxpc_backshift_backend_preview_metrics_and_pha() {
         }),
         20,
     );
-    assert_eq!(j2["status"], "succeeded", "backshift shifted pha failed: {j2}");
+    assert_eq!(
+        j2["status"], "succeeded",
+        "backshift shifted pha failed: {j2}"
+    );
     let s2 = &j2["summary"];
     let dch = s2["delta_ch_30kev"].as_f64().unwrap();
     let gr = s2["gain_ratio"].as_f64().unwrap();
     let sec = s2["secular_scale"].as_f64().unwrap();
     let fsh = s2["lcbk_shift_fraction"].as_f64().unwrap();
-    assert!((dch - 15.0).abs() < 1e-4, "expected delta_ch_30kev=15.0, got {dch}");
-    assert!((gr - (240.0 / 225.0)).abs() < 1e-5, "expected gain_ratio=1.0667, got {gr}");
-    assert!(sec.is_finite() && (sec - 1.0).abs() > 0.01, "expected non-unit secular_scale, got {sec}");
-    assert!(fsh.is_finite() && fsh.abs() > 1e-4, "expected non-zero lcbk_shift_fraction, got {fsh}");
+    assert!(
+        (dch - 15.0).abs() < 1e-4,
+        "expected delta_ch_30kev=15.0, got {dch}"
+    );
+    assert!(
+        (gr - (240.0 / 225.0)).abs() < 1e-5,
+        "expected gain_ratio=1.0667, got {gr}"
+    );
+    assert!(
+        sec.is_finite() && (sec - 1.0).abs() > 0.01,
+        "expected non-unit secular_scale, got {sec}"
+    );
+    assert!(
+        fsh.is_finite() && fsh.abs() > 1e-4,
+        "expected non-zero lcbk_shift_fraction, got {fsh}"
+    );
     let rmf2 = s2["recommended_rmf"].as_str().unwrap();
-    assert!(rmf2.starts_with("lx10") && rmf2.ends_with(".rmf"), "unexpected rmf2={rmf2}");
+    assert!(
+        rmf2.starts_with("lx10") && rmf2.ends_with(".rmf"),
+        "unexpected rmf2={rmf2}"
+    );
     assert!(out_pha.is_file());
     assert!(j2["outputs"]
         .as_array()
@@ -1496,7 +1637,10 @@ fn tier1_f5_laxpc_backshift_backend_preview_metrics_and_pha() {
     let sp_r = http_request(
         addr,
         "GET",
-        &format!("/api/spectrum?path={}", url_encode(&out_pha.to_string_lossy())),
+        &format!(
+            "/api/spectrum?path={}",
+            url_encode(&out_pha.to_string_lossy())
+        ),
         None,
     );
     assert_eq!(sp_r.status, 200);
@@ -1508,13 +1652,19 @@ fn tier1_f5_laxpc_backshift_backend_preview_metrics_and_pha() {
         .iter()
         .filter_map(|v| v.as_f64())
         .sum();
-    assert!(sum_spec > 1.0, "expected non-zero shifted PHA counts/rate, got sum={sum_spec}");
+    assert!(
+        sum_spec > 1.0,
+        "expected non-zero shifted PHA counts/rate, got sum={sum_spec}"
+    );
     assert!(sp_v["total_rate"].as_f64().unwrap() > 0.0);
 
     let ins_r = http_request(
         addr,
         "GET",
-        &format!("/api/inspect?path={}", url_encode(&out_pha.to_string_lossy())),
+        &format!(
+            "/api/inspect?path={}",
+            url_encode(&out_pha.to_string_lossy())
+        ),
         None,
     );
     assert_eq!(ins_r.status, 200);
@@ -1558,7 +1708,12 @@ fn tier1_f6_advanced_pipeline_overrides_and_bary_mkf() {
             "quads": [0, 2]
         }
     });
-    let r1 = http_request(addr, "POST", "/api/cli-preview", Some(&czti_req.to_string()));
+    let r1 = http_request(
+        addr,
+        "POST",
+        "/api/cli-preview",
+        Some(&czti_req.to_string()),
+    );
     assert_eq!(r1.status, 200, "CZTI preview failed: {}", r1.body);
     let v1: Value = serde_json::from_str(&r1.body).unwrap();
     let cmd1 = v1["cli_command"].as_str().unwrap();
@@ -1573,7 +1728,10 @@ fn tier1_f6_advanced_pipeline_overrides_and_bary_mkf() {
         "--oversampling 64",
         "--quads 0,2",
     ] {
-        assert!(cmd1.contains(flag), "CZTI preview missing '{flag}' in: {cmd1}");
+        assert!(
+            cmd1.contains(flag),
+            "CZTI preview missing '{flag}' in: {cmd1}"
+        );
     }
     let toml1 = v1["toml_config"].as_str().unwrap();
     let p_toml = http_request(
@@ -1582,12 +1740,19 @@ fn tier1_f6_advanced_pipeline_overrides_and_bary_mkf() {
         "/api/config/parse",
         Some(&json!({ "toml": toml1 }).to_string()),
     );
-    assert_eq!(p_toml.status, 200, "CZTI toml parse failed: {}", p_toml.body);
+    assert_eq!(
+        p_toml.status, 200,
+        "CZTI toml parse failed: {}",
+        p_toml.body
+    );
     let pt: Value = serde_json::from_str(&p_toml.body).unwrap();
     assert_eq!(pt["config"]["czti"]["oversampling"], 64);
     assert_eq!(pt["config"]["czti"]["quads"], json!([0, 2]));
     assert_eq!(pt["config"]["czti"]["generate_eventfile"], true);
-    assert_eq!(pt["config"]["czti"]["mkf_threshold_file"], "/data/mkfThresholds.txt");
+    assert_eq!(
+        pt["config"]["czti"]["mkf_threshold_file"],
+        "/data/mkfThresholds.txt"
+    );
     assert_eq!(pt["config"]["czti"]["user_gti_file"], "/data/user_gti.txt");
 
     // T1-F6-02: LAXPC extended CLI/TOML preview flags
@@ -1617,7 +1782,12 @@ fn tier1_f6_advanced_pipeline_overrides_and_bary_mkf() {
             "background_peak_ch": 225.0
         }
     });
-    let r2 = http_request(addr, "POST", "/api/cli-preview", Some(&laxpc_req.to_string()));
+    let r2 = http_request(
+        addr,
+        "POST",
+        "/api/cli-preview",
+        Some(&laxpc_req.to_string()),
+    );
     assert_eq!(r2.status, 200, "LAXPC preview failed: {}", r2.body);
     let v2: Value = serde_json::from_str(&r2.body).unwrap();
     let cmd2 = v2["cli_command"].as_str().unwrap();
@@ -1639,7 +1809,10 @@ fn tier1_f6_advanced_pipeline_overrides_and_bary_mkf() {
         "--bkg-pha",
         "--bkg-peak-ch",
     ] {
-        assert!(cmd2.contains(flag), "LAXPC preview missing '{flag}' in: {cmd2}");
+        assert!(
+            cmd2.contains(flag),
+            "LAXPC preview missing '{flag}' in: {cmd2}"
+        );
     }
     let cmd2_tokens = split_shell_words(cmd2);
     assert!(
@@ -1651,34 +1824,55 @@ fn tier1_f6_advanced_pipeline_overrides_and_bary_mkf() {
     let laxpc_l1_dummy = dir.path().join("laxpc_l1_dummy");
     std::fs::create_dir_all(&laxpc_l1_dummy).unwrap();
     let bad_laxpc_overrides = [
-        ("invalid_anode_id", json!({
-            "pipeline": "laxpc",
-            "laxpc": { "input_dir": laxpc_l1_dummy.to_string_lossy(), "output_dir": dir.path().join("o").to_string_lossy(), "anodes": "1,99" }
-        })),
-        ("non_numeric_anode", json!({
-            "pipeline": "laxpc",
-            "laxpc": { "input_dir": laxpc_l1_dummy.to_string_lossy(), "output_dir": dir.path().join("o").to_string_lossy(), "anodes": "foo" }
-        })),
-        ("user_gti_only_without_file", json!({
-            "pipeline": "laxpc",
-            "laxpc": { "input_dir": laxpc_l1_dummy.to_string_lossy(), "output_dir": dir.path().join("o").to_string_lossy(), "user_gti_only": true }
-        })),
-        ("energy_range_without_caldb", json!({
-            "pipeline": "laxpc",
-            "laxpc": { "input_dir": laxpc_l1_dummy.to_string_lossy(), "output_dir": dir.path().join("o").to_string_lossy(), "energy_range": "3:20" }
-        })),
-        ("background_peak_ch_zero", json!({
-            "pipeline": "laxpc",
-            "laxpc": { "input_dir": laxpc_l1_dummy.to_string_lossy(), "output_dir": dir.path().join("o").to_string_lossy(), "background_peak_ch": 0.0 }
-        })),
-        ("background_peak_ch_negative", json!({
-            "pipeline": "laxpc",
-            "laxpc": { "input_dir": laxpc_l1_dummy.to_string_lossy(), "output_dir": dir.path().join("o").to_string_lossy(), "background_peak_ch": -5.0 }
-        })),
-        ("merge_gap_sec_negative", json!({
-            "pipeline": "laxpc",
-            "laxpc": { "input_dir": laxpc_l1_dummy.to_string_lossy(), "output_dir": dir.path().join("o").to_string_lossy(), "merge_gap_sec": -1.0 }
-        })),
+        (
+            "invalid_anode_id",
+            json!({
+                "pipeline": "laxpc",
+                "laxpc": { "input_dir": laxpc_l1_dummy.to_string_lossy(), "output_dir": dir.path().join("o").to_string_lossy(), "anodes": "1,99" }
+            }),
+        ),
+        (
+            "non_numeric_anode",
+            json!({
+                "pipeline": "laxpc",
+                "laxpc": { "input_dir": laxpc_l1_dummy.to_string_lossy(), "output_dir": dir.path().join("o").to_string_lossy(), "anodes": "foo" }
+            }),
+        ),
+        (
+            "user_gti_only_without_file",
+            json!({
+                "pipeline": "laxpc",
+                "laxpc": { "input_dir": laxpc_l1_dummy.to_string_lossy(), "output_dir": dir.path().join("o").to_string_lossy(), "user_gti_only": true }
+            }),
+        ),
+        (
+            "energy_range_without_caldb",
+            json!({
+                "pipeline": "laxpc",
+                "laxpc": { "input_dir": laxpc_l1_dummy.to_string_lossy(), "output_dir": dir.path().join("o").to_string_lossy(), "energy_range": "3:20" }
+            }),
+        ),
+        (
+            "background_peak_ch_zero",
+            json!({
+                "pipeline": "laxpc",
+                "laxpc": { "input_dir": laxpc_l1_dummy.to_string_lossy(), "output_dir": dir.path().join("o").to_string_lossy(), "background_peak_ch": 0.0 }
+            }),
+        ),
+        (
+            "background_peak_ch_negative",
+            json!({
+                "pipeline": "laxpc",
+                "laxpc": { "input_dir": laxpc_l1_dummy.to_string_lossy(), "output_dir": dir.path().join("o").to_string_lossy(), "background_peak_ch": -5.0 }
+            }),
+        ),
+        (
+            "merge_gap_sec_negative",
+            json!({
+                "pipeline": "laxpc",
+                "laxpc": { "input_dir": laxpc_l1_dummy.to_string_lossy(), "output_dir": dir.path().join("o").to_string_lossy(), "merge_gap_sec": -1.0 }
+            }),
+        ),
     ];
     for (lbl, req) in bad_laxpc_overrides {
         let r_bad = http_request(addr, "POST", "/api/jobs/run", Some(&req.to_string()));
@@ -1705,7 +1899,12 @@ fn tier1_f6_advanced_pipeline_overrides_and_bary_mkf() {
             "ephemeris": "analytical"
         }
     });
-    let bp = http_request(addr, "POST", "/api/cli-preview", Some(&bary_mkf_req.to_string()));
+    let bp = http_request(
+        addr,
+        "POST",
+        "/api/cli-preview",
+        Some(&bary_mkf_req.to_string()),
+    );
     assert_eq!(bp.status, 200);
     let bcmd = serde_json::from_str::<Value>(&bp.body).unwrap()["cli_command"]
         .as_str()
@@ -1796,7 +1995,10 @@ fn tier1_f7_pulse_timing_cli_parity_gti_df_hz_and_fddot() {
     assert_eq!(r2.status, 200, "df_hz search failed: {}", r2.body);
     let v2: Value = serde_json::from_str(&r2.body).unwrap();
     let nt = v2["n_trials"].as_u64().unwrap();
-    assert!((20..=22).contains(&nt), "expected ~21 trials for df=0.001, got {nt}");
+    assert!(
+        (20..=22).contains(&nt),
+        "expected ~21 trials for df=0.001, got {nt}"
+    );
 
     // T1-F7-03: gti FITS filtering reduces num_events strictly to GTI window
     let total_events = v1["num_events"].as_u64().unwrap();
@@ -1819,7 +2021,10 @@ fn tier1_f7_pulse_timing_cli_parity_gti_df_hz_and_fddot() {
     assert_eq!(r3.status, 200, "gti search failed: {}", r3.body);
     let v3: Value = serde_json::from_str(&r3.body).unwrap();
     let gti_events = v3["num_events"].as_u64().unwrap();
-    assert!(gti_events >= 4 && gti_events < total_events, "gti_events={gti_events}, total={total_events}");
+    assert!(
+        gti_events >= 4 && gti_events < total_events,
+        "gti_events={gti_events}, total={total_events}"
+    );
 
     // T1-F7-04: fddot + pi_min/pi_max + unit/layer filter + mathematical sensitivity check
     let r4 = http_request(
@@ -1843,7 +2048,11 @@ fn tier1_f7_pulse_timing_cli_parity_gti_df_hz_and_fddot() {
             .to_string(),
         ),
     );
-    assert_eq!(r4.status, 200, "fddot+unit/layer search failed: {}", r4.body);
+    assert_eq!(
+        r4.status, 200,
+        "fddot+unit/layer search failed: {}",
+        r4.body
+    );
     let v4: Value = serde_json::from_str(&r4.body).unwrap();
     assert!((v4["fddot"].as_f64().unwrap() - fddot).abs() < 1e-20);
     assert_eq!(v4["num_events"].as_u64().unwrap(), total_events / 2);
@@ -1951,20 +2160,64 @@ fn tier2_f1_f2_toml_malformed_and_boundary_rejections() {
             "/api/config/parse",
             Some(&json!({ "toml": toml }).to_string()),
         );
-        assert_eq!(r.status, 400, "{label} should return 400, got {}: {}", r.status, r.body);
+        assert_eq!(
+            r.status, 400,
+            "{label} should return 400, got {}: {}",
+            r.status, r.body
+        );
         let j: Value = serde_json::from_str(&r.body).expect("error JSON");
         assert!(j["error"].is_string());
     }
 
-    // Empty body -> 400; whitespace-only valid empty TOML -> 200; oversized > 4 MiB body -> 400/413 (or early close)
-    let r_empty = http_request_with_headers(addr, "POST", "/api/config/parse", Some("text/plain"), Some(""));
-    assert_eq!(r_empty.status, 400, "empty body must return 400, got {}: {}", r_empty.status, r_empty.body);
+    // Empty JSON body -> 400; whitespace-only valid empty TOML in JSON -> 200; oversized > 4 MiB body -> 400/413 (or early close); text/plain -> 415
+    let r_empty = http_request_with_headers(
+        addr,
+        "POST",
+        "/api/config/parse",
+        Some("application/json"),
+        Some(""),
+    );
+    assert_eq!(
+        r_empty.status, 400,
+        "empty body must return 400, got {}: {}",
+        r_empty.status, r_empty.body
+    );
 
-    let r_ws = http_request_with_headers(addr, "POST", "/api/config/parse", Some("text/plain"), Some("   "));
-    assert_eq!(r_ws.status, 200, "whitespace TOML should parse as empty config, got {}: {}", r_ws.status, r_ws.body);
+    let r_ws = http_request_with_headers(
+        addr,
+        "POST",
+        "/api/config/parse",
+        Some("application/json"),
+        Some(r#"{"toml":"   "}"#),
+    );
+    assert_eq!(
+        r_ws.status, 200,
+        "whitespace TOML should parse as empty config, got {}: {}",
+        r_ws.status, r_ws.body
+    );
 
-    let big = format!("threads = 1\n# {}\n", "x".repeat(4 * 1024 * 1024 + 512));
-    if let Some(r_big) = http_request_allow_early_close(addr, "POST", "/api/config/parse", Some("text/plain"), &big) {
+    let r_plain = http_request_with_headers(
+        addr,
+        "POST",
+        "/api/config/parse",
+        Some("text/plain"),
+        Some("threads = 1"),
+    );
+    assert_eq!(
+        r_plain.status, 415,
+        "text/plain must return 415, got {}: {}",
+        r_plain.status, r_plain.body
+    );
+
+    let big_toml = format!("threads = 1\n# {}\n", "x".repeat(4 * 1024 * 1024 + 512));
+    let big = json!({ "toml": big_toml }).to_string();
+    if let Some(r_big) = http_request_allow_early_close(
+        addr,
+        "POST",
+        "/api/config/parse",
+        Some("application/json"),
+        &big,
+    ) {
         assert!(
             matches!(r_big.status, 400 | 413),
             "oversized body returned unexpected status {}: {}",
@@ -2055,7 +2308,12 @@ fn tier2_f4_f5_addspec_and_backshift_boundaries() {
     ];
     for req in bad_addspecs {
         let res = http_request(addr, "POST", "/api/jobs/run", Some(&req.to_string()));
-        assert!((400..500).contains(&res.status), "expected 4xx for {req}, got {}: {}", res.status, res.body);
+        assert!(
+            (400..500).contains(&res.status),
+            "expected 4xx for {req}, got {}: {}",
+            res.status,
+            res.body
+        );
     }
 
     // T2-09: out_rsp set when rsp is empty -> either 400 OR succeeds without creating a bogus .rsp
@@ -2090,7 +2348,10 @@ fn tier2_f4_f5_addspec_and_backshift_boundaries() {
             .to_string();
         let _ = poll_job_until_done(addr, &id, 15);
     }
-    assert!(!rsp_orphan.exists(), "must not create bogus orphan.rsp when rsp: []");
+    assert!(
+        !rsp_orphan.exists(),
+        "must not create bogus orphan.rsp when rsp: []"
+    );
 
     // T2-11..15: laxpc-backshift invalid / boundary inputs
     let bad_backshifts = [
@@ -2127,7 +2388,12 @@ fn tier2_f4_f5_addspec_and_backshift_boundaries() {
     ];
     for req in bad_backshifts {
         let res = http_request(addr, "POST", "/api/jobs/run", Some(&req.to_string()));
-        assert!((400..500).contains(&res.status), "expected 4xx for {req}, got {}: {}", res.status, res.body);
+        assert!(
+            (400..500).contains(&res.status),
+            "expected 4xx for {req}, got {}: {}",
+            res.status,
+            res.body
+        );
     }
 
     // T2-14a: Lxp30 after mission day 892 -> job fails with explicit message
@@ -2177,7 +2443,11 @@ fn tier2_f4_f5_addspec_and_backshift_boundaries() {
         15,
     );
     assert_eq!(j_nochan["status"], "failed");
-    assert!(j_nochan["error"].as_str().unwrap().to_ascii_lowercase().contains("channel"));
+    assert!(j_nochan["error"]
+        .as_str()
+        .unwrap()
+        .to_ascii_lowercase()
+        .contains("channel"));
 
     server.stop();
 }
@@ -2246,7 +2516,11 @@ fn tier2_f6_f7_pipeline_and_pulse_boundary_cases() {
                 .to_string(),
             ),
         );
-        assert_eq!(r.status, 400, "oversampling={bad_ov} must be rejected: {}", r.body);
+        assert_eq!(
+            r.status, 400,
+            "oversampling={bad_ov} must be rejected: {}",
+            r.body
+        );
     }
     for ok_ov in [1_usize, 64] {
         let r = http_request(
@@ -2302,7 +2576,11 @@ fn tier2_f6_f7_pipeline_and_pulse_boundary_cases() {
         ),
     ] {
         let res = http_request(addr, "POST", "/api/jobs/run", Some(&req.to_string()));
-        assert_eq!(res.status, 400, "expected 400 for {req}, got {}: {}", res.status, res.body);
+        assert_eq!(
+            res.status, 400,
+            "expected 400 for {req}, got {}: {}",
+            res.status, res.body
+        );
         assert!(
             res.body.contains(expected_sub),
             "expected '{expected_sub}' in 400 body, got: {}",
@@ -2362,7 +2640,11 @@ fn tier2_f6_f7_pipeline_and_pulse_boundary_cases() {
     ];
     for req in bad_jobs {
         let res = http_request(addr, "POST", "/api/jobs/run", Some(&req.to_string()));
-        assert_eq!(res.status, 400, "expected 400 for {req}, got {}: {}", res.status, res.body);
+        assert_eq!(
+            res.status, 400,
+            "expected 400 for {req}, got {}: {}",
+            res.status, res.body
+        );
     }
 
     // T2-20b: double-barycentering already-TDB file fails cleanly
@@ -2403,7 +2685,12 @@ fn tier2_f6_f7_pipeline_and_pulse_boundary_cases() {
     ];
     for req in bad_pulses {
         let r = http_request(addr, "POST", "/api/pulse/search", Some(&req.to_string()));
-        assert!((400..500).contains(&r.status), "expected 4xx for pulse {req}, got {}: {}", r.status, r.body);
+        assert!(
+            (400..500).contains(&r.status),
+            "expected 4xx for pulse {req}, got {}: {}",
+            r.status,
+            r.body
+        );
     }
 
     // Tiny df_hz either rejects cleanly with 400 (trials > MAX) or bounds n_trials <= 200_000
@@ -2487,7 +2774,12 @@ fn tier3_cli_config_addspec_backshift_and_bary_parity() {
             "write_checksums": true
         }
     });
-    let prev = http_request(addr, "POST", "/api/cli-preview", Some(&bary_req.to_string()));
+    let prev = http_request(
+        addr,
+        "POST",
+        "/api/cli-preview",
+        Some(&bary_req.to_string()),
+    );
     assert_eq!(prev.status, 200);
     let pv: Value = serde_json::from_str(&prev.body).unwrap();
     let toml_text = pv["toml_config"].as_str().unwrap();
@@ -2502,7 +2794,10 @@ fn tier3_cli_config_addspec_backshift_and_bary_parity() {
     assert_eq!(parsed.status, 200);
 
     let ui_bary_job = submit_and_wait(addr, &bary_req, 20);
-    assert_eq!(ui_bary_job["status"], "succeeded", "UI bary failed: {ui_bary_job}");
+    assert_eq!(
+        ui_bary_job["status"], "succeeded",
+        "UI bary failed: {ui_bary_job}"
+    );
 
     let cfg_path = dir.path().join("roundtrip.toml");
     std::fs::write(&cfg_path, toml_text).unwrap();
@@ -2524,11 +2819,26 @@ fn tier3_cli_config_addspec_backshift_and_bary_parity() {
     );
     let ui_f = FitsFile::open(&ui_bary_out).unwrap();
     let cli_f = FitsFile::open(&cli_bary_out).unwrap();
-    let ui_t = ui_f.hdu_by_name("EVENTS").unwrap().as_bintable().unwrap().read_col_f64("TIME").unwrap();
-    let cli_t = cli_f.hdu_by_name("EVENTS").unwrap().as_bintable().unwrap().read_col_f64("TIME").unwrap();
+    let ui_t = ui_f
+        .hdu_by_name("EVENTS")
+        .unwrap()
+        .as_bintable()
+        .unwrap()
+        .read_col_f64("TIME")
+        .unwrap();
+    let cli_t = cli_f
+        .hdu_by_name("EVENTS")
+        .unwrap()
+        .as_bintable()
+        .unwrap()
+        .read_col_f64("TIME")
+        .unwrap();
     assert_eq!(ui_t.len(), cli_t.len());
     for (a, b) in ui_t.iter().zip(cli_t.iter()) {
-        assert!((a - b).abs() < 1e-12, "bary timestamp mismatch: UI={a} CLI={b}");
+        assert!(
+            (a - b).abs() < 1e-12,
+            "bary timestamp mismatch: UI={a} CLI={b}"
+        );
     }
 
     // 2. Malformed TOML fails BOTH /api/config/parse (400) AND astrosat --config (non-zero exit)
@@ -2542,7 +2852,12 @@ fn tier3_cli_config_addspec_backshift_and_bary_parity() {
     );
     assert_eq!(bad_api.status, 400);
     let bad_cli = Command::new(&bin)
-        .args(["--config", bad_cfg.to_str().unwrap(), "inspect", utc_evt.to_str().unwrap()])
+        .args([
+            "--config",
+            bad_cfg.to_str().unwrap(),
+            "inspect",
+            utc_evt.to_str().unwrap(),
+        ])
         .output()
         .expect("run astrosat --config bad.toml");
     assert!(!bad_cli.status.success(), "CLI must reject malformed TOML");
@@ -2571,7 +2886,12 @@ fn tier3_cli_config_addspec_backshift_and_bary_parity() {
             "add_exposure": true
         }
     });
-    let add_prev = http_request(addr, "POST", "/api/cli-preview", Some(&cli_add_req.to_string()));
+    let add_prev = http_request(
+        addr,
+        "POST",
+        "/api/cli-preview",
+        Some(&cli_add_req.to_string()),
+    );
     let add_cmd = serde_json::from_str::<Value>(&add_prev.body).unwrap()["cli_command"]
         .as_str()
         .unwrap()
@@ -2587,8 +2907,20 @@ fn tier3_cli_config_addspec_backshift_and_bary_parity() {
         "CLI czti addspec failed: {}",
         String::from_utf8_lossy(&add_run.stderr)
     );
-    let ui_exp = FitsFile::open(&ui_pha).unwrap().hdu_by_name("SPECTRUM").unwrap().header().get_f64("EXPOSURE").unwrap();
-    let cli_exp = FitsFile::open(&cli_pha).unwrap().hdu_by_name("SPECTRUM").unwrap().header().get_f64("EXPOSURE").unwrap();
+    let ui_exp = FitsFile::open(&ui_pha)
+        .unwrap()
+        .hdu_by_name("SPECTRUM")
+        .unwrap()
+        .header()
+        .get_f64("EXPOSURE")
+        .unwrap();
+    let cli_exp = FitsFile::open(&cli_pha)
+        .unwrap()
+        .hdu_by_name("SPECTRUM")
+        .unwrap()
+        .header()
+        .get_f64("EXPOSURE")
+        .unwrap();
     assert!((ui_exp - cli_exp).abs() < 1e-9);
 
     // 4. laxpc backshift preview CLI --json execution parity vs UI job
@@ -2619,7 +2951,12 @@ fn tier3_cli_config_addspec_backshift_and_bary_parity() {
             "pha_max": 500
         }
     });
-    let bs_prev = http_request(addr, "POST", "/api/cli-preview", Some(&cli_bs_req.to_string()));
+    let bs_prev = http_request(
+        addr,
+        "POST",
+        "/api/cli-preview",
+        Some(&cli_bs_req.to_string()),
+    );
     let bs_cmd = serde_json::from_str::<Value>(&bs_prev.body).unwrap()["cli_command"]
         .as_str()
         .unwrap()
@@ -2635,10 +2972,16 @@ fn tier3_cli_config_addspec_backshift_and_bary_parity() {
         "CLI laxpc backshift failed: {}",
         String::from_utf8_lossy(&bs_run.stderr)
     );
-    let cli_bs_json: Value = serde_json::from_slice(&bs_run.stdout).expect("backshift --json stdout");
+    let cli_bs_json: Value =
+        serde_json::from_slice(&bs_run.stdout).expect("backshift --json stdout");
     let ui_dch = ui_bs["summary"]["delta_ch_30kev"].as_f64().unwrap();
-    let cli_dch = cli_bs_json["gain_shift"]["delta_ch_30kev"].as_f64().unwrap();
-    assert!((ui_dch - cli_dch).abs() < 1e-9, "delta_ch_30kev UI={ui_dch} CLI={cli_dch}");
+    let cli_dch = cli_bs_json["gain_shift"]["delta_ch_30kev"]
+        .as_f64()
+        .unwrap();
+    assert!(
+        (ui_dch - cli_dch).abs() < 1e-9,
+        "delta_ch_30kev UI={ui_dch} CLI={cli_dch}"
+    );
     assert_eq!(
         ui_bs["summary"]["recommended_rmf"],
         cli_bs_json["gain_shift"]["recommended_rmf"]
@@ -2648,25 +2991,22 @@ fn tier3_cli_config_addspec_backshift_and_bary_parity() {
 }
 
 // ===========================================================================
-// TIER 4 — REAL-WORLD ASTROSAT WORKLOADS (set ASTROSAT_TEST_DATA)
+// TIER 4 — REAL-WORLD ASTROSAT DATASET WORKLOADS (ASTROSAT_TEST_DATA)
 // ===========================================================================
 
-fn tier4_data_root() -> Option<std::path::PathBuf> {
-    std::env::var("ASTROSAT_TEST_DATA")
-        .ok()
-        .map(std::path::PathBuf::from)
-        .filter(|p| p.is_dir())
-}
-
 #[test]
-#[ignore = "M3 E2E gate: run with ASTROSAT_TEST_DATA=... -- --include-ignored"]
+#[ignore = "M3 E2E gate: run with -- --include-ignored"]
 fn tier4_czti_2018_four_quad_addspec_parity() {
-    let Some(data_root) = tier4_data_root() else {
-        eprintln!("Skipping tier4_czti_2018_four_quad_addspec_parity (ASTROSAT_TEST_DATA not set)");
+    let Some(data_root) = test_data_root() else {
+        eprintln!("skipping tier4_czti_2018_four_quad_addspec_parity: ASTROSAT_TEST_DATA unset");
         return;
     };
     let base = data_root.join("sample/czti_2018/20181014_C04_007T02_9000002432_level2/czti/modeM0");
-    assert!(base.is_dir(), "CZTI 2018 dataset missing: {}", base.display());
+    assert!(
+        base.is_dir(),
+        "CZTI 2018 dataset missing: {}",
+        base.display()
+    );
 
     let phas: Vec<String> = (0..4)
         .map(|q| {
@@ -2705,7 +3045,7 @@ fn tier4_czti_2018_four_quad_addspec_parity() {
     let out_pha = tmp.path().join("czti_2018_4q.pha");
     let out_rsp = tmp.path().join("czti_2018_4q.rsp");
 
-    let server = spawn_test_server(&data_root);
+    let server = spawn_test_server_with_allowed(&data_root, &[tmp.path()]);
     let addr = server.addr();
 
     let job = submit_and_wait(
@@ -2747,7 +3087,12 @@ fn tier4_czti_2018_four_quad_addspec_parity() {
         }
     }
     let (_cm, comb_sp) = astrosat_czti::fits_io::read_spectrum_file(&out_pha).unwrap();
-    for (ch, (&act, &exp)) in comb_sp.counts.iter().zip(expected_sum_counts.iter()).enumerate() {
+    for (ch, (&act, &exp)) in comb_sp
+        .counts
+        .iter()
+        .zip(expected_sum_counts.iter())
+        .enumerate()
+    {
         assert!(
             ((act as f64) - exp).abs() < 1e-2,
             "Tier4 addspec channel {ch} mismatch: actual={act}, expected={exp}"
@@ -2794,7 +3139,10 @@ fn tier4_czti_2018_four_quad_addspec_parity() {
     let sp_r = http_request(
         addr,
         "GET",
-        &format!("/api/spectrum?path={}", url_encode(&out_pha.to_string_lossy())),
+        &format!(
+            "/api/spectrum?path={}",
+            url_encode(&out_pha.to_string_lossy())
+        ),
         None,
     );
     assert_eq!(sp_r.status, 200);
@@ -2805,10 +3153,10 @@ fn tier4_czti_2018_four_quad_addspec_parity() {
 }
 
 #[test]
-#[ignore = "M3 E2E gate: run with ASTROSAT_TEST_DATA=... -- --include-ignored"]
+#[ignore = "M3 E2E gate: run with -- --include-ignored"]
 fn tier4_laxpc_backshift_crab_parity() {
-    let Some(data_root) = tier4_data_root() else {
-        eprintln!("Skipping tier4_laxpc_backshift_crab_parity (ASTROSAT_TEST_DATA not set)");
+    let Some(data_root) = test_data_root() else {
+        eprintln!("skipping tier4_laxpc_backshift_crab_parity: ASTROSAT_TEST_DATA unset");
         return;
     };
     let caldb = data_root.join("ref_src/laxpc");
@@ -2820,7 +3168,7 @@ fn tier4_laxpc_backshift_crab_parity() {
     let tmp = tempdir().unwrap();
     let out_pha = tmp.path().join("crab_lxp2_shifted_bkg.pha");
 
-    let server = spawn_test_server(&data_root);
+    let server = spawn_test_server_with_allowed(&data_root, &[tmp.path()]);
     let addr = server.addr();
 
     let job = submit_and_wait(
@@ -2852,7 +3200,10 @@ fn tier4_laxpc_backshift_crab_parity() {
     let ins = http_request(
         addr,
         "GET",
-        &format!("/api/inspect?path={}", url_encode(&out_pha.to_string_lossy())),
+        &format!(
+            "/api/inspect?path={}",
+            url_encode(&out_pha.to_string_lossy())
+        ),
         None,
     );
     assert_eq!(ins.status, 200);
@@ -2863,10 +3214,10 @@ fn tier4_laxpc_backshift_crab_parity() {
 }
 
 #[test]
-#[ignore = "M3 E2E gate: run with ASTROSAT_TEST_DATA=... -- --include-ignored"]
+#[ignore = "M3 E2E gate: run with -- --include-ignored"]
 fn tier4_czti_l1_to_l2_and_toml_cli_parity() {
-    let Some(data_root) = tier4_data_root() else {
-        eprintln!("Skipping tier4_czti_l1_to_l2_and_toml_cli_parity (ASTROSAT_TEST_DATA not set)");
+    let Some(data_root) = test_data_root() else {
+        eprintln!("skipping tier4_czti_l1_to_l2_and_toml_cli_parity: ASTROSAT_TEST_DATA unset");
         return;
     };
     let l1 = data_root.join("sample/czti/czti_sample_data/20160331_T01_112T01_9000000406_level1");
@@ -2878,7 +3229,7 @@ fn tier4_czti_l1_to_l2_and_toml_cli_parity() {
     let out_dir = tmp.path().join("czti_l2_out");
     std::fs::create_dir_all(&out_dir).unwrap();
 
-    let server = spawn_test_server(&data_root);
+    let server = spawn_test_server_with_allowed(&data_root, &[tmp.path()]);
     let addr = server.addr();
 
     let req = json!({
@@ -2914,14 +3265,20 @@ fn tier4_czti_l1_to_l2_and_toml_cli_parity() {
     assert_eq!(parsed.status, 200);
 
     let job = submit_and_wait(addr, &req, 180);
-    assert_eq!(job["status"], "succeeded", "Tier4 CZTI L1->L2 failed: {job}");
+    assert_eq!(
+        job["status"], "succeeded",
+        "Tier4 CZTI L1->L2 failed: {job}"
+    );
     let outputs = job["outputs"].as_array().unwrap();
     assert!(
         outputs.len() > 12,
         "expected >12 CZTI L2 outputs, got {}",
         outputs.len()
     );
-    let products: HashSet<&str> = outputs.iter().filter_map(|o| o["product"].as_str()).collect();
+    let products: HashSet<&str> = outputs
+        .iter()
+        .filter_map(|o| o["product"].as_str())
+        .collect();
     assert!(products.contains("image"));
     assert!(products.contains("spectrum"));
     assert!(products.contains("lightcurve"));
@@ -2952,8 +3309,16 @@ fn tier4_czti_l1_to_l2_and_toml_cli_parity() {
     );
     let ui_q0_pha = out_dir.join("crab_e2e_quad_clean_Q0.pha");
     let cli_q0_pha = cli_out_dir.join("crab_cli_quad_clean_Q0.pha");
-    assert!(ui_q0_pha.is_file(), "UI Q0.pha missing: {}", ui_q0_pha.display());
-    assert!(cli_q0_pha.is_file(), "CLI Q0.pha missing: {}", cli_q0_pha.display());
+    assert!(
+        ui_q0_pha.is_file(),
+        "UI Q0.pha missing: {}",
+        ui_q0_pha.display()
+    );
+    assert!(
+        cli_q0_pha.is_file(),
+        "CLI Q0.pha missing: {}",
+        cli_q0_pha.display()
+    );
     let (_um, ui_sp) = astrosat_czti::fits_io::read_spectrum_file(&ui_q0_pha).unwrap();
     let (_cm, cli_sp) = astrosat_czti::fits_io::read_spectrum_file(&cli_q0_pha).unwrap();
     assert!(
@@ -2974,10 +3339,12 @@ fn tier4_czti_l1_to_l2_and_toml_cli_parity() {
 }
 
 #[test]
-#[ignore = "M3 E2E gate: run with ASTROSAT_TEST_DATA=... -- --include-ignored"]
+#[ignore = "M3 E2E gate: run with -- --include-ignored"]
 fn tier4_crab_bary_jpleph405_and_pulse_gti_fddot() {
-    let Some(data_root) = tier4_data_root() else {
-        eprintln!("Skipping tier4_crab_bary_jpleph405_and_pulse_gti_fddot (ASTROSAT_TEST_DATA not set)");
+    let Some(data_root) = test_data_root() else {
+        eprintln!(
+            "skipping tier4_crab_bary_jpleph405_and_pulse_gti_fddot: ASTROSAT_TEST_DATA unset"
+        );
         return;
     };
     let czti_evt = data_root.join("sample/czti/czti_sample_data/20160331_T01_112T01_9000000406_level2/modeM0/AS1T01_112T01_9000000406czt_level2_quad_clean.evt");
@@ -2992,7 +3359,7 @@ fn tier4_crab_bary_jpleph405_and_pulse_gti_fddot() {
     let tmp = tempdir().unwrap();
     let bary_evt = tmp.path().join("crab_czti_bary.evt");
 
-    let server = spawn_test_server(&data_root);
+    let server = spawn_test_server_with_allowed(&data_root, &[tmp.path()]);
     let addr = server.addr();
 
     let bary_job = submit_and_wait(
@@ -3013,10 +3380,18 @@ fn tier4_crab_bary_jpleph405_and_pulse_gti_fddot() {
         }),
         60,
     );
-    assert_eq!(bary_job["status"], "succeeded", "Tier4 Crab bary failed: {bary_job}");
+    assert_eq!(
+        bary_job["status"], "succeeded",
+        "Tier4 Crab bary failed: {bary_job}"
+    );
     assert_eq!(bary_job["summary"]["plephem"], "JPL-DE405");
     assert_eq!(
-        FitsFile::open(&bary_evt).unwrap().hdu(0).unwrap().header().get_str("TIMESYS"),
+        FitsFile::open(&bary_evt)
+            .unwrap()
+            .hdu(0)
+            .unwrap()
+            .header()
+            .get_str("TIMESYS"),
         Some("TDB")
     );
 
@@ -3040,7 +3415,11 @@ fn tier4_crab_bary_jpleph405_and_pulse_gti_fddot() {
             .to_string(),
         ),
     );
-    assert_eq!(search_r.status, 200, "Tier4 Crab pulse search failed: {}", search_r.body);
+    assert_eq!(
+        search_r.status, 200,
+        "Tier4 Crab pulse search failed: {}",
+        search_r.body
+    );
     let ps: Value = serde_json::from_str(&search_r.body).unwrap();
     let best_f = ps["best_freq_hz"].as_f64().unwrap();
     let sigma = ps["detection_sigma"].as_f64().unwrap();
@@ -3048,7 +3427,10 @@ fn tier4_crab_bary_jpleph405_and_pulse_gti_fddot() {
         (best_f - 29.655).abs() < 0.01,
         "expected Crab ~29.655 Hz, got {best_f}"
     );
-    assert!(sigma > 5.0, "expected Crab detection_sigma > 5, got {sigma}");
+    assert!(
+        sigma > 5.0,
+        "expected Crab detection_sigma > 5, got {sigma}"
+    );
 
     // Multiband fold across CZTI energy bands
     let mb_r = http_request(
@@ -3111,15 +3493,25 @@ fn tier5_phase2_remediation_regressions() {
             .to_string(),
         ),
     );
-    assert_eq!(prev.status, 200, "hyphenated energy_range preview failed: {}", prev.body);
+    assert_eq!(
+        prev.status, 200,
+        "hyphenated energy_range preview failed: {}",
+        prev.body
+    );
     let pv: Value = serde_json::from_str(&prev.body).unwrap();
     assert!(
-        pv["cli_command"].as_str().unwrap().contains("--energy-range 3:20"),
+        pv["cli_command"]
+            .as_str()
+            .unwrap()
+            .contains("--energy-range 3:20"),
         "expected canonical --energy-range 3:20, got {}",
         pv["cli_command"]
     );
     assert!(
-        pv["toml_config"].as_str().unwrap().contains("energy_range = \"3:20\""),
+        pv["toml_config"]
+            .as_str()
+            .unwrap()
+            .contains("energy_range = \"3:20\""),
         "expected canonical energy_range = \"3:20\", got {}",
         pv["toml_config"]
     );
@@ -3239,7 +3631,12 @@ fn tier5_phase2_remediation_regressions() {
         let p = dir.path().join("bad_enum.toml");
         std::fs::write(&p, bad_toml).unwrap();
         let cli_res = Command::new(&bin)
-            .args(["--config", p.to_str().unwrap(), "inspect", dummy_fits.to_str().unwrap()])
+            .args([
+                "--config",
+                p.to_str().unwrap(),
+                "inspect",
+                dummy_fits.to_str().unwrap(),
+            ])
             .output()
             .expect("astrosat --config inspect");
         assert!(
@@ -3250,7 +3647,11 @@ fn tier5_phase2_remediation_regressions() {
 
     // 9. GET /api/jobs/run returns 405 Method Not Allowed
     let r_405 = http_request(addr, "GET", "/api/jobs/run", None);
-    assert_eq!(r_405.status, 405, "expected 405 for GET /api/jobs/run, got {}: {}", r_405.status, r_405.body);
+    assert_eq!(
+        r_405.status, 405,
+        "expected 405 for GET /api/jobs/run, got {}: {}",
+        r_405.status, r_405.body
+    );
 
     // 10. toml_lite BOM, multiline arrays with comments, and double comma rejection
     let good_bom_multiline = "\u{FEFF}threads = 2\n[czti]\nquads = [\n  # q0\n  0,\n  1, # q1\n]\n";
@@ -3301,7 +3702,7 @@ fn tier5_iter2_validation_and_preview_parity() {
     let server = spawn_test_server(dir.path());
     let addr = server.addr();
 
-    // Finding #1: AppConfig::validate() parity across POST /api/config/parse and astrosat --config
+    // Parity check 1: AppConfig::validate() across POST /api/config/parse and astrosat --config
     let valid_toml = r#"
 [czti]
 time_binsize = 1.0
@@ -3332,7 +3733,12 @@ port = 8085
     let ok_path = dir.path().join("valid_full.toml");
     std::fs::write(&ok_path, valid_toml).unwrap();
     let ok_cli = Command::new(&bin)
-        .args(["--config", ok_path.to_str().unwrap(), "inspect", dummy_fits.to_str().unwrap()])
+        .args([
+            "--config",
+            ok_path.to_str().unwrap(),
+            "inspect",
+            dummy_fits.to_str().unwrap(),
+        ])
         .output()
         .expect("run astrosat --config valid_full.toml");
     assert!(
@@ -3368,12 +3774,20 @@ port = 8085
             "/api/config/parse",
             Some(&json!({ "toml": bad_toml }).to_string()),
         );
-        assert_eq!(r.status, 400, "expected 400 for bad TOML #{idx}:\n{bad_toml}");
+        assert_eq!(
+            r.status, 400,
+            "expected 400 for bad TOML #{idx}:\n{bad_toml}"
+        );
 
         let p = dir.path().join(format!("bad_cfg_{idx}.toml"));
         std::fs::write(&p, bad_toml).unwrap();
         let cli_res = Command::new(&bin)
-            .args(["--config", p.to_str().unwrap(), "inspect", dummy_fits.to_str().unwrap()])
+            .args([
+                "--config",
+                p.to_str().unwrap(),
+                "inspect",
+                dummy_fits.to_str().unwrap(),
+            ])
             .output()
             .expect("run astrosat --config bad_cfg");
         assert!(
@@ -3382,95 +3796,155 @@ port = 8085
         );
     }
 
-    // Finding #3: /api/cli-preview vs /api/jobs/run 400 parity
+    // Parity check 3: /api/cli-preview vs /api/jobs/run 400 parity
     let out_pha = dir.path().join("addspec_out.pha");
     let out_rsp = dir.path().join("addspec_out.rsp");
     let out_dir = dir.path().join("lxp_out");
     let bs_out = dir.path().join("bs_out.pha");
     let invalid_jobs = [
         // czti-addspec
-        ("addspec_empty_rsp_entry", json!({
-            "pipeline": "czti-addspec",
-            "czti_addspec": { "pha": [pha0.to_string_lossy()], "rsp": [""], "out_pha": out_pha.to_string_lossy() }
-        })),
-        ("addspec_out_rsp_without_rsp", json!({
-            "pipeline": "czti-addspec",
-            "czti_addspec": { "pha": [pha0.to_string_lossy()], "rsp": [], "out_pha": out_pha.to_string_lossy(), "out_rsp": out_rsp.to_string_lossy() }
-        })),
-        ("addspec_rsp_len_mismatch", json!({
-            "pipeline": "czti-addspec",
-            "czti_addspec": { "pha": [pha0.to_string_lossy()], "rsp": [rsp0.to_string_lossy(), rsp1.to_string_lossy()], "out_pha": out_pha.to_string_lossy() }
-        })),
-        ("addspec_empty_pha_entry", json!({
-            "pipeline": "czti-addspec",
-            "czti_addspec": { "pha": [""], "out_pha": out_pha.to_string_lossy() }
-        })),
+        (
+            "addspec_empty_rsp_entry",
+            json!({
+                "pipeline": "czti-addspec",
+                "czti_addspec": { "pha": [pha0.to_string_lossy()], "rsp": [""], "out_pha": out_pha.to_string_lossy() }
+            }),
+        ),
+        (
+            "addspec_out_rsp_without_rsp",
+            json!({
+                "pipeline": "czti-addspec",
+                "czti_addspec": { "pha": [pha0.to_string_lossy()], "rsp": [], "out_pha": out_pha.to_string_lossy(), "out_rsp": out_rsp.to_string_lossy() }
+            }),
+        ),
+        (
+            "addspec_rsp_len_mismatch",
+            json!({
+                "pipeline": "czti-addspec",
+                "czti_addspec": { "pha": [pha0.to_string_lossy()], "rsp": [rsp0.to_string_lossy(), rsp1.to_string_lossy()], "out_pha": out_pha.to_string_lossy() }
+            }),
+        ),
+        (
+            "addspec_empty_pha_entry",
+            json!({
+                "pipeline": "czti-addspec",
+                "czti_addspec": { "pha": [""], "out_pha": out_pha.to_string_lossy() }
+            }),
+        ),
         // laxpc-backshift
-        ("backshift_invalid_unit", json!({
-            "pipeline": "laxpc-backshift",
-            "laxpc_backshift": { "unit": "99", "caldb_dir": caldb_dummy.to_string_lossy(), "mission_day": 100.0 }
-        })),
-        ("backshift_pha_min_gt_max", json!({
-            "pipeline": "laxpc-backshift",
-            "laxpc_backshift": { "unit": "10", "caldb_dir": caldb_dummy.to_string_lossy(), "mission_day": 100.0, "pha_min": 500, "pha_max": 100 }
-        })),
-        ("backshift_pha_max_gt_1023", json!({
-            "pipeline": "laxpc-backshift",
-            "laxpc_backshift": { "unit": "10", "caldb_dir": caldb_dummy.to_string_lossy(), "mission_day": 100.0, "pha_max": 1024 }
-        })),
-        ("backshift_neg_mission_day", json!({
-            "pipeline": "laxpc-backshift",
-            "laxpc_backshift": { "unit": "10", "caldb_dir": caldb_dummy.to_string_lossy(), "mission_day": -5.0 }
-        })),
-        ("backshift_zero_bkg_peak", json!({
-            "pipeline": "laxpc-backshift",
-            "laxpc_backshift": { "unit": "10", "caldb_dir": caldb_dummy.to_string_lossy(), "mission_day": 100.0, "bkg_peak_ch": 0.0 }
-        })),
-        ("backshift_output_without_bkg_pha", json!({
-            "pipeline": "laxpc-backshift",
-            "laxpc_backshift": { "unit": "10", "caldb_dir": caldb_dummy.to_string_lossy(), "mission_day": 100.0, "output": bs_out.to_string_lossy() }
-        })),
+        (
+            "backshift_invalid_unit",
+            json!({
+                "pipeline": "laxpc-backshift",
+                "laxpc_backshift": { "unit": "99", "caldb_dir": caldb_dummy.to_string_lossy(), "mission_day": 100.0 }
+            }),
+        ),
+        (
+            "backshift_pha_min_gt_max",
+            json!({
+                "pipeline": "laxpc-backshift",
+                "laxpc_backshift": { "unit": "10", "caldb_dir": caldb_dummy.to_string_lossy(), "mission_day": 100.0, "pha_min": 500, "pha_max": 100 }
+            }),
+        ),
+        (
+            "backshift_pha_max_gt_1023",
+            json!({
+                "pipeline": "laxpc-backshift",
+                "laxpc_backshift": { "unit": "10", "caldb_dir": caldb_dummy.to_string_lossy(), "mission_day": 100.0, "pha_max": 1024 }
+            }),
+        ),
+        (
+            "backshift_neg_mission_day",
+            json!({
+                "pipeline": "laxpc-backshift",
+                "laxpc_backshift": { "unit": "10", "caldb_dir": caldb_dummy.to_string_lossy(), "mission_day": -5.0 }
+            }),
+        ),
+        (
+            "backshift_zero_bkg_peak",
+            json!({
+                "pipeline": "laxpc-backshift",
+                "laxpc_backshift": { "unit": "10", "caldb_dir": caldb_dummy.to_string_lossy(), "mission_day": 100.0, "bkg_peak_ch": 0.0 }
+            }),
+        ),
+        (
+            "backshift_output_without_bkg_pha",
+            json!({
+                "pipeline": "laxpc-backshift",
+                "laxpc_backshift": { "unit": "10", "caldb_dir": caldb_dummy.to_string_lossy(), "mission_day": 100.0, "output": bs_out.to_string_lossy() }
+            }),
+        ),
         // laxpc
-        ("laxpc_neg_tbin", json!({
-            "pipeline": "laxpc",
-            "laxpc": { "input_dir": l1_dummy.to_string_lossy(), "output_dir": out_dir.to_string_lossy(), "tbin": -1.0 }
-        })),
-        ("laxpc_zero_tbin", json!({
-            "pipeline": "laxpc",
-            "laxpc": { "input_dir": l1_dummy.to_string_lossy(), "output_dir": out_dir.to_string_lossy(), "tbin": 0.0 }
-        })),
-        ("laxpc_neg_deadtime", json!({
-            "pipeline": "laxpc",
-            "laxpc": { "input_dir": l1_dummy.to_string_lossy(), "output_dir": out_dir.to_string_lossy(), "deadtime_sec": -0.1 }
-        })),
-        ("laxpc_pha_min_gt_max", json!({
-            "pipeline": "laxpc",
-            "laxpc": { "input_dir": l1_dummy.to_string_lossy(), "output_dir": out_dir.to_string_lossy(), "pha_min": 500, "pha_max": 100 }
-        })),
-        ("laxpc_pha_max_gt_1023", json!({
-            "pipeline": "laxpc",
-            "laxpc": { "input_dir": l1_dummy.to_string_lossy(), "output_dir": out_dir.to_string_lossy(), "pha_max": 1024 }
-        })),
-        ("laxpc_invalid_channels", json!({
-            "pipeline": "laxpc",
-            "laxpc": { "input_dir": l1_dummy.to_string_lossy(), "output_dir": out_dir.to_string_lossy(), "spectrum_channels": 128 }
-        })),
-        ("laxpc_invalid_unit", json!({
-            "pipeline": "laxpc",
-            "laxpc": { "input_dir": l1_dummy.to_string_lossy(), "output_dir": out_dir.to_string_lossy(), "units": ["99"] }
-        })),
-        ("laxpc_invalid_anodes", json!({
-            "pipeline": "laxpc",
-            "laxpc": { "input_dir": l1_dummy.to_string_lossy(), "output_dir": out_dir.to_string_lossy(), "anodes": "bogus" }
-        })),
-        ("laxpc_neg_merge_gap", json!({
-            "pipeline": "laxpc",
-            "laxpc": { "input_dir": l1_dummy.to_string_lossy(), "output_dir": out_dir.to_string_lossy(), "merge_gap_sec": -1.0 }
-        })),
-        ("laxpc_neg_min_duration", json!({
-            "pipeline": "laxpc",
-            "laxpc": { "input_dir": l1_dummy.to_string_lossy(), "output_dir": out_dir.to_string_lossy(), "min_duration_sec": -1.0 }
-        })),
+        (
+            "laxpc_neg_tbin",
+            json!({
+                "pipeline": "laxpc",
+                "laxpc": { "input_dir": l1_dummy.to_string_lossy(), "output_dir": out_dir.to_string_lossy(), "tbin": -1.0 }
+            }),
+        ),
+        (
+            "laxpc_zero_tbin",
+            json!({
+                "pipeline": "laxpc",
+                "laxpc": { "input_dir": l1_dummy.to_string_lossy(), "output_dir": out_dir.to_string_lossy(), "tbin": 0.0 }
+            }),
+        ),
+        (
+            "laxpc_neg_deadtime",
+            json!({
+                "pipeline": "laxpc",
+                "laxpc": { "input_dir": l1_dummy.to_string_lossy(), "output_dir": out_dir.to_string_lossy(), "deadtime_sec": -0.1 }
+            }),
+        ),
+        (
+            "laxpc_pha_min_gt_max",
+            json!({
+                "pipeline": "laxpc",
+                "laxpc": { "input_dir": l1_dummy.to_string_lossy(), "output_dir": out_dir.to_string_lossy(), "pha_min": 500, "pha_max": 100 }
+            }),
+        ),
+        (
+            "laxpc_pha_max_gt_1023",
+            json!({
+                "pipeline": "laxpc",
+                "laxpc": { "input_dir": l1_dummy.to_string_lossy(), "output_dir": out_dir.to_string_lossy(), "pha_max": 1024 }
+            }),
+        ),
+        (
+            "laxpc_invalid_channels",
+            json!({
+                "pipeline": "laxpc",
+                "laxpc": { "input_dir": l1_dummy.to_string_lossy(), "output_dir": out_dir.to_string_lossy(), "spectrum_channels": 128 }
+            }),
+        ),
+        (
+            "laxpc_invalid_unit",
+            json!({
+                "pipeline": "laxpc",
+                "laxpc": { "input_dir": l1_dummy.to_string_lossy(), "output_dir": out_dir.to_string_lossy(), "units": ["99"] }
+            }),
+        ),
+        (
+            "laxpc_invalid_anodes",
+            json!({
+                "pipeline": "laxpc",
+                "laxpc": { "input_dir": l1_dummy.to_string_lossy(), "output_dir": out_dir.to_string_lossy(), "anodes": "bogus" }
+            }),
+        ),
+        (
+            "laxpc_neg_merge_gap",
+            json!({
+                "pipeline": "laxpc",
+                "laxpc": { "input_dir": l1_dummy.to_string_lossy(), "output_dir": out_dir.to_string_lossy(), "merge_gap_sec": -1.0 }
+            }),
+        ),
+        (
+            "laxpc_neg_min_duration",
+            json!({
+                "pipeline": "laxpc",
+                "laxpc": { "input_dir": l1_dummy.to_string_lossy(), "output_dir": out_dir.to_string_lossy(), "min_duration_sec": -1.0 }
+            }),
+        ),
     ];
 
     for (label, req) in invalid_jobs {
@@ -3524,145 +3998,184 @@ fn tier5_iter3_validation_and_empty_selection_parity() {
     let server = spawn_test_server(dir.path());
     let addr = server.addr();
 
-    // Finding #1 & #2: Preview & Job Run 400 parity
+    // Parity check 1 & 2: Preview & Job Run 400 parity
     let invalid_requests = [
-        ("threads_zero", json!({
-            "pipeline": "czti",
-            "threads": 0,
-            "czti": {
-                "m0": m0_dummy.to_string_lossy(),
-                "tct": tct_dummy.to_string_lossy(),
-                "mkf": mkf_dummy.to_string_lossy(),
-                "caldb_dir": czti_caldb_dummy.to_string_lossy(),
-                "output_dir": czti_out.to_string_lossy()
-            }
-        })),
-        ("threads_over_512", json!({
-            "pipeline": "laxpc",
-            "threads": 513,
-            "laxpc": {
-                "input_dir": laxpc_l1_dummy.to_string_lossy(),
-                "output_dir": laxpc_out.to_string_lossy()
-            }
-        })),
-        ("bary_dec_gt_90", json!({
-            "pipeline": "bary",
-            "bary": {
-                "input": bary_in.to_string_lossy(),
-                "output": bary_out.to_string_lossy(),
-                "orbit": bary_orb.to_string_lossy(),
-                "ra_deg": 83.6331,
-                "dec_deg": 120.0
-            }
-        })),
-        ("bary_dec_lt_neg90", json!({
-            "pipeline": "bary",
-            "bary": {
-                "input": bary_in.to_string_lossy(),
-                "output": bary_out.to_string_lossy(),
-                "orbit": bary_orb.to_string_lossy(),
-                "ra_deg": 83.6331,
-                "dec_deg": -91.0
-            }
-        })),
-        ("bary_ra_gt_360", json!({
-            "pipeline": "bary",
-            "bary": {
-                "input": bary_in.to_string_lossy(),
-                "output": bary_out.to_string_lossy(),
-                "orbit": bary_orb.to_string_lossy(),
-                "ra_deg": 400.0,
-                "dec_deg": 22.0145
-            }
-        })),
-        ("bary_ra_lt_neg360", json!({
-            "pipeline": "bary",
-            "bary": {
-                "input": bary_in.to_string_lossy(),
-                "output": bary_out.to_string_lossy(),
-                "orbit": bary_orb.to_string_lossy(),
-                "ra_deg": -400.0,
-                "dec_deg": 22.0145
-            }
-        })),
-        ("bary_frame_galactic", json!({
-            "pipeline": "bary",
-            "bary": {
-                "input": bary_in.to_string_lossy(),
-                "output": bary_out.to_string_lossy(),
-                "orbit": bary_orb.to_string_lossy(),
-                "ra_deg": 83.6331,
-                "dec_deg": 22.0145,
-                "frame": "galactic"
-            }
-        })),
-        ("czti_dec_gt_90", json!({
-            "pipeline": "czti",
-            "czti": {
-                "m0": m0_dummy.to_string_lossy(),
-                "tct": tct_dummy.to_string_lossy(),
-                "mkf": mkf_dummy.to_string_lossy(),
-                "caldb_dir": czti_caldb_dummy.to_string_lossy(),
-                "output_dir": czti_out.to_string_lossy(),
-                "ra_deg": 83.6331,
-                "dec_deg": 120.0
-            }
-        })),
-        ("czti_dec_lt_neg90", json!({
-            "pipeline": "czti",
-            "czti": {
-                "m0": m0_dummy.to_string_lossy(),
-                "tct": tct_dummy.to_string_lossy(),
-                "mkf": mkf_dummy.to_string_lossy(),
-                "caldb_dir": czti_caldb_dummy.to_string_lossy(),
-                "output_dir": czti_out.to_string_lossy(),
-                "ra_deg": 83.6331,
-                "dec_deg": -91.0
-            }
-        })),
-        ("czti_ra_gt_360", json!({
-            "pipeline": "czti",
-            "czti": {
-                "m0": m0_dummy.to_string_lossy(),
-                "tct": tct_dummy.to_string_lossy(),
-                "mkf": mkf_dummy.to_string_lossy(),
-                "caldb_dir": czti_caldb_dummy.to_string_lossy(),
-                "output_dir": czti_out.to_string_lossy(),
-                "ra_deg": 400.0,
-                "dec_deg": 22.0145
-            }
-        })),
-        ("czti_ra_lt_neg360", json!({
-            "pipeline": "czti",
-            "czti": {
-                "m0": m0_dummy.to_string_lossy(),
-                "tct": tct_dummy.to_string_lossy(),
-                "mkf": mkf_dummy.to_string_lossy(),
-                "caldb_dir": czti_caldb_dummy.to_string_lossy(),
-                "output_dir": czti_out.to_string_lossy(),
-                "ra_deg": -400.0,
-                "dec_deg": 22.0145
-            }
-        })),
-        ("czti_empty_quads", json!({
-            "pipeline": "czti",
-            "czti": {
-                "m0": m0_dummy.to_string_lossy(),
-                "tct": tct_dummy.to_string_lossy(),
-                "mkf": mkf_dummy.to_string_lossy(),
-                "caldb_dir": czti_caldb_dummy.to_string_lossy(),
-                "output_dir": czti_out.to_string_lossy(),
-                "quads": []
-            }
-        })),
-        ("laxpc_empty_units", json!({
-            "pipeline": "laxpc",
-            "laxpc": {
-                "input_dir": laxpc_l1_dummy.to_string_lossy(),
-                "output_dir": laxpc_out.to_string_lossy(),
-                "units": []
-            }
-        })),
+        (
+            "threads_zero",
+            json!({
+                "pipeline": "czti",
+                "threads": 0,
+                "czti": {
+                    "m0": m0_dummy.to_string_lossy(),
+                    "tct": tct_dummy.to_string_lossy(),
+                    "mkf": mkf_dummy.to_string_lossy(),
+                    "caldb_dir": czti_caldb_dummy.to_string_lossy(),
+                    "output_dir": czti_out.to_string_lossy()
+                }
+            }),
+        ),
+        (
+            "threads_over_512",
+            json!({
+                "pipeline": "laxpc",
+                "threads": 513,
+                "laxpc": {
+                    "input_dir": laxpc_l1_dummy.to_string_lossy(),
+                    "output_dir": laxpc_out.to_string_lossy()
+                }
+            }),
+        ),
+        (
+            "bary_dec_gt_90",
+            json!({
+                "pipeline": "bary",
+                "bary": {
+                    "input": bary_in.to_string_lossy(),
+                    "output": bary_out.to_string_lossy(),
+                    "orbit": bary_orb.to_string_lossy(),
+                    "ra_deg": 83.6331,
+                    "dec_deg": 120.0
+                }
+            }),
+        ),
+        (
+            "bary_dec_lt_neg90",
+            json!({
+                "pipeline": "bary",
+                "bary": {
+                    "input": bary_in.to_string_lossy(),
+                    "output": bary_out.to_string_lossy(),
+                    "orbit": bary_orb.to_string_lossy(),
+                    "ra_deg": 83.6331,
+                    "dec_deg": -91.0
+                }
+            }),
+        ),
+        (
+            "bary_ra_gt_360",
+            json!({
+                "pipeline": "bary",
+                "bary": {
+                    "input": bary_in.to_string_lossy(),
+                    "output": bary_out.to_string_lossy(),
+                    "orbit": bary_orb.to_string_lossy(),
+                    "ra_deg": 400.0,
+                    "dec_deg": 22.0145
+                }
+            }),
+        ),
+        (
+            "bary_ra_lt_neg360",
+            json!({
+                "pipeline": "bary",
+                "bary": {
+                    "input": bary_in.to_string_lossy(),
+                    "output": bary_out.to_string_lossy(),
+                    "orbit": bary_orb.to_string_lossy(),
+                    "ra_deg": -400.0,
+                    "dec_deg": 22.0145
+                }
+            }),
+        ),
+        (
+            "bary_frame_galactic",
+            json!({
+                "pipeline": "bary",
+                "bary": {
+                    "input": bary_in.to_string_lossy(),
+                    "output": bary_out.to_string_lossy(),
+                    "orbit": bary_orb.to_string_lossy(),
+                    "ra_deg": 83.6331,
+                    "dec_deg": 22.0145,
+                    "frame": "galactic"
+                }
+            }),
+        ),
+        (
+            "czti_dec_gt_90",
+            json!({
+                "pipeline": "czti",
+                "czti": {
+                    "m0": m0_dummy.to_string_lossy(),
+                    "tct": tct_dummy.to_string_lossy(),
+                    "mkf": mkf_dummy.to_string_lossy(),
+                    "caldb_dir": czti_caldb_dummy.to_string_lossy(),
+                    "output_dir": czti_out.to_string_lossy(),
+                    "ra_deg": 83.6331,
+                    "dec_deg": 120.0
+                }
+            }),
+        ),
+        (
+            "czti_dec_lt_neg90",
+            json!({
+                "pipeline": "czti",
+                "czti": {
+                    "m0": m0_dummy.to_string_lossy(),
+                    "tct": tct_dummy.to_string_lossy(),
+                    "mkf": mkf_dummy.to_string_lossy(),
+                    "caldb_dir": czti_caldb_dummy.to_string_lossy(),
+                    "output_dir": czti_out.to_string_lossy(),
+                    "ra_deg": 83.6331,
+                    "dec_deg": -91.0
+                }
+            }),
+        ),
+        (
+            "czti_ra_gt_360",
+            json!({
+                "pipeline": "czti",
+                "czti": {
+                    "m0": m0_dummy.to_string_lossy(),
+                    "tct": tct_dummy.to_string_lossy(),
+                    "mkf": mkf_dummy.to_string_lossy(),
+                    "caldb_dir": czti_caldb_dummy.to_string_lossy(),
+                    "output_dir": czti_out.to_string_lossy(),
+                    "ra_deg": 400.0,
+                    "dec_deg": 22.0145
+                }
+            }),
+        ),
+        (
+            "czti_ra_lt_neg360",
+            json!({
+                "pipeline": "czti",
+                "czti": {
+                    "m0": m0_dummy.to_string_lossy(),
+                    "tct": tct_dummy.to_string_lossy(),
+                    "mkf": mkf_dummy.to_string_lossy(),
+                    "caldb_dir": czti_caldb_dummy.to_string_lossy(),
+                    "output_dir": czti_out.to_string_lossy(),
+                    "ra_deg": -400.0,
+                    "dec_deg": 22.0145
+                }
+            }),
+        ),
+        (
+            "czti_empty_quads",
+            json!({
+                "pipeline": "czti",
+                "czti": {
+                    "m0": m0_dummy.to_string_lossy(),
+                    "tct": tct_dummy.to_string_lossy(),
+                    "mkf": mkf_dummy.to_string_lossy(),
+                    "caldb_dir": czti_caldb_dummy.to_string_lossy(),
+                    "output_dir": czti_out.to_string_lossy(),
+                    "quads": []
+                }
+            }),
+        ),
+        (
+            "laxpc_empty_units",
+            json!({
+                "pipeline": "laxpc",
+                "laxpc": {
+                    "input_dir": laxpc_l1_dummy.to_string_lossy(),
+                    "output_dir": laxpc_out.to_string_lossy(),
+                    "units": []
+                }
+            }),
+        ),
     ];
 
     for (label, req) in invalid_requests {
@@ -3681,7 +4194,7 @@ fn tier5_iter3_validation_and_empty_selection_parity() {
         );
     }
 
-    // Finding #2: /api/config/parse and astrosat --config parity for empty quads/units
+    // Parity check 2: /api/config/parse and astrosat --config parity for empty quads/units
     for (idx, bad_toml) in [
         "[czti]\nquads = []\n",
         "[laxpc]\nunits = []\n",
@@ -3704,7 +4217,12 @@ fn tier5_iter3_validation_and_empty_selection_parity() {
         let p = dir.path().join(format!("iter3_bad_{idx}.toml"));
         std::fs::write(&p, bad_toml).unwrap();
         let cli_res = Command::new(&bin)
-            .args(["--config", p.to_str().unwrap(), "inspect", dummy_fits.to_str().unwrap()])
+            .args([
+                "--config",
+                p.to_str().unwrap(),
+                "inspect",
+                dummy_fits.to_str().unwrap(),
+            ])
             .output()
             .expect("run astrosat --config");
         assert!(
@@ -3721,11 +4239,20 @@ fn tier5_iter3_validation_and_empty_selection_parity() {
         "/api/config/parse",
         Some(&json!({ "toml": omitted_toml }).to_string()),
     );
-    assert_eq!(omitted_parse.status, 200, "omitted defaults rejected: {}", omitted_parse.body);
+    assert_eq!(
+        omitted_parse.status, 200,
+        "omitted defaults rejected: {}",
+        omitted_parse.body
+    );
     let omitted_path = dir.path().join("iter3_omitted.toml");
     std::fs::write(&omitted_path, omitted_toml).unwrap();
     let omitted_cli = Command::new(&bin)
-        .args(["--config", omitted_path.to_str().unwrap(), "inspect", dummy_fits.to_str().unwrap()])
+        .args([
+            "--config",
+            omitted_path.to_str().unwrap(),
+            "inspect",
+            dummy_fits.to_str().unwrap(),
+        ])
         .output()
         .expect("run astrosat --config omitted defaults");
     assert!(
@@ -3744,8 +4271,17 @@ fn tier5_iter3_validation_and_empty_selection_parity() {
             "output_dir": czti_out.to_string_lossy()
         }
     });
-    let czti_prev = http_request(addr, "POST", "/api/cli-preview", Some(&czti_omitted_req.to_string()));
-    assert_eq!(czti_prev.status, 200, "czti omitted preview failed: {}", czti_prev.body);
+    let czti_prev = http_request(
+        addr,
+        "POST",
+        "/api/cli-preview",
+        Some(&czti_omitted_req.to_string()),
+    );
+    assert_eq!(
+        czti_prev.status, 200,
+        "czti omitted preview failed: {}",
+        czti_prev.body
+    );
     assert!(!czti_prev.body.contains("--quads"));
 
     let laxpc_omitted_req = json!({
@@ -3755,8 +4291,17 @@ fn tier5_iter3_validation_and_empty_selection_parity() {
             "output_dir": laxpc_out.to_string_lossy()
         }
     });
-    let laxpc_prev = http_request(addr, "POST", "/api/cli-preview", Some(&laxpc_omitted_req.to_string()));
-    assert_eq!(laxpc_prev.status, 200, "laxpc omitted preview failed: {}", laxpc_prev.body);
+    let laxpc_prev = http_request(
+        addr,
+        "POST",
+        "/api/cli-preview",
+        Some(&laxpc_omitted_req.to_string()),
+    );
+    assert_eq!(
+        laxpc_prev.status, 200,
+        "laxpc omitted preview failed: {}",
+        laxpc_prev.body
+    );
     assert!(!laxpc_prev.body.contains("--units"));
 
     let bary_ok_req = json!({
@@ -3769,10 +4314,22 @@ fn tier5_iter3_validation_and_empty_selection_parity() {
             "dec_deg": 22.0145
         }
     });
-    let bary_prev = http_request(addr, "POST", "/api/cli-preview", Some(&bary_ok_req.to_string()));
-    assert_eq!(bary_prev.status, 200, "bary valid preview failed: {}", bary_prev.body);
+    let bary_prev = http_request(
+        addr,
+        "POST",
+        "/api/cli-preview",
+        Some(&bary_ok_req.to_string()),
+    );
+    assert_eq!(
+        bary_prev.status, 200,
+        "bary valid preview failed: {}",
+        bary_prev.body
+    );
     let bary_done = submit_and_wait(addr, &bary_ok_req, 30);
-    assert_eq!(bary_done["status"], "succeeded", "bary job failed: {bary_done}");
+    assert_eq!(
+        bary_done["status"], "succeeded",
+        "bary job failed: {bary_done}"
+    );
 
     server.stop();
 }

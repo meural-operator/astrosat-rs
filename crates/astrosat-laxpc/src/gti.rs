@@ -112,51 +112,181 @@ pub fn load_laxpc_tct_files<P: AsRef<Path>>(paths: &[P]) -> Result<LaxpcTct> {
         }
     }
 
-    let merged = TctTable::from_pairs(sps_all, ins_all).map_err(|e| LaxpcError::Tct(e.to_string()))?;
+    let merged =
+        TctTable::from_pairs(sps_all, ins_all).map_err(|e| LaxpcError::Tct(e.to_string()))?;
     LaxpcTct::new(merged).map_err(|e| LaxpcError::Tct(e.to_string()))
 }
 
-/// Load and merge one or more Level-1 `.mkf` files into a single monotonic [`MkfTable`].
+/// Four known AstroSat UTC intervals (seconds since MJD 55197) affected by corrupted MKF data
+/// (`backshiftv3.f:745-747`).
+pub const BAD_MKF_UTC_INTERVALS: [(f64, f64); 4] = [
+    (2.6536e8, 2.6544e8),
+    (3.1752e8, 3.1763e8),
+    (3.3756e8, 3.3765e8),
+    (3.4888e8, 3.4896e8),
+];
+
+/// Return all known bad-MKF UTC intervals overlapping `[tstart_utc, tstop_utc]`
+/// (`t0 <= hi && t1 >= lo`, matching `backshiftv3.f:798-804`).
+pub fn overlapping_bad_mkf_intervals(tstart_utc: f64, tstop_utc: f64) -> Vec<(f64, f64)> {
+    if !tstart_utc.is_finite() || !tstop_utc.is_finite() {
+        return Vec::new();
+    }
+    let (t0, t1) = if tstart_utc <= tstop_utc {
+        (tstart_utc, tstop_utc)
+    } else {
+        (tstop_utc, tstart_utc)
+    };
+    BAD_MKF_UTC_INTERVALS
+        .iter()
+        .copied()
+        .filter(|&(lo, hi)| t0 <= hi && t1 >= lo)
+        .collect()
+}
+
+#[inline]
+fn mkf_row_optional_cols_ok(
+    row: usize,
+    ra_col: Option<&[f64]>,
+    pos_vel_cols: &[Option<&[f64]>; 6],
+) -> bool {
+    if let Some(ra) = ra_col {
+        if let Some(&val) = ra.get(row) {
+            if !val.is_finite() || val.abs() > 400.0 {
+                return false;
+            }
+        }
+    }
+    for col in pos_vel_cols.iter().flatten() {
+        if let Some(&val) = col.get(row) {
+            if !val.is_finite() {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[inline]
+fn mkf_optional_cols(tbl: &MkfTable) -> (Option<&[f64]>, [Option<&[f64]>; 6]) {
+    let ra_col = tbl.column_any(&["ROLL_RA", "RA"]);
+    let pos_vel_cols = [
+        tbl.column_any(&["POSX", "X"]),
+        tbl.column_any(&["POSY", "Y"]),
+        tbl.column_any(&["POSZ", "Z"]),
+        tbl.column_any(&["VELX", "VX"]),
+        tbl.column_any(&["VELY", "VY"]),
+        tbl.column_any(&["VELZ", "VZ"]),
+    ];
+    (ra_col, pos_vel_cols)
+}
+
+fn unique_upper_col_keys(tbl: &MkfTable) -> Vec<String> {
+    let mut keys = Vec::new();
+    for name in tbl.column_names() {
+        let up = name.trim().to_ascii_uppercase();
+        if !keys.contains(&up) {
+            keys.push(up);
+        }
+    }
+    keys
+}
+
+/// Load and merge one or more Level-1 `.mkf` files into a single glitch-filtered monotonic [`MkfTable`].
 pub fn load_merged_mkf_files<P: AsRef<Path>>(paths: &[P]) -> Result<MkfTable> {
     if paths.is_empty() {
         return Err(LaxpcError::Gti("no MKF files provided".into()));
     }
-    if paths.len() == 1 {
-        return MkfTable::from_fits(&paths[0]).map_err(|e| LaxpcError::Core(e.to_string()));
-    }
 
     let first = MkfTable::from_fits(&paths[0]).map_err(|e| LaxpcError::Core(e.to_string()))?;
-    let col_keys: Vec<String> = first
-        .column_names()
-        .iter()
-        .map(|s| s.trim().to_ascii_uppercase())
-        .collect();
+    let col_keys = unique_upper_col_keys(&first);
 
     let mut merged_times = Vec::new();
-    let mut merged_cols: HashMap<String, Vec<f64>> = col_keys
-        .iter()
-        .map(|k| (k.clone(), Vec::new()))
-        .collect();
+    let mut merged_cols: HashMap<String, Vec<f64>> =
+        col_keys.iter().map(|k| (k.clone(), Vec::new())).collect();
     let mut last_t = f64::NEG_INFINITY;
 
     for (idx, p) in paths.iter().enumerate() {
-        let tbl = if idx == 0 {
-            first.clone()
+        let tbl_owned;
+        let tbl: &MkfTable = if idx == 0 {
+            &first
         } else {
-            MkfTable::from_fits(p).map_err(|e| LaxpcError::Core(e.to_string()))?
+            tbl_owned = MkfTable::from_fits(p).map_err(|e| LaxpcError::Core(e.to_string()))?;
+            &tbl_owned
         };
         let times = tbl.times();
+        let (ra_col, pos_vel_cols) = mkf_optional_cols(tbl);
+        let col_slices: Vec<Option<&[f64]>> = col_keys.iter().map(|k| tbl.column(k)).collect();
+
         for (row, &t) in times.iter().enumerate() {
             if !t.is_finite() || t <= 1.0e5 || t - last_t < 1.0e-2 {
                 continue;
             }
+            if !mkf_row_optional_cols_ok(row, ra_col, &pos_vel_cols) {
+                continue;
+            }
             merged_times.push(t);
-            for key in &col_keys {
-                let val = tbl.column(key).and_then(|c| c.get(row).copied()).unwrap_or(0.0);
+            for (key, slice_opt) in col_keys.iter().zip(col_slices.iter()) {
+                let val = slice_opt.and_then(|c| c.get(row).copied()).unwrap_or(0.0);
                 merged_cols.get_mut(key).unwrap().push(val);
             }
             last_t = t;
         }
+    }
+
+    MkfTable::from_columns(merged_times, merged_cols).map_err(|e| LaxpcError::Core(e.to_string()))
+}
+
+/// Merge and monotonically deduplicate multiple [`MkfTable`]s (e.g. across active LAXPC units).
+pub fn merge_mkf_tables(tables: &[&MkfTable]) -> Result<MkfTable> {
+    if tables.is_empty() {
+        return Err(LaxpcError::Gti("no MKF tables provided to merge".into()));
+    }
+    let col_keys = unique_upper_col_keys(tables[0]);
+    let table_col_slices: Vec<Vec<Option<&[f64]>>> = tables
+        .iter()
+        .map(|t| col_keys.iter().map(|k| t.column(k)).collect())
+        .collect();
+
+    let mut rows: Vec<(f64, usize, usize)> = Vec::new();
+    for (tbl_idx, &tbl) in tables.iter().enumerate() {
+        let (ra_col, pos_vel_cols) = mkf_optional_cols(tbl);
+        for (row_idx, &t) in tbl.times().iter().enumerate() {
+            if !t.is_finite() || t <= 1.0e5 {
+                continue;
+            }
+            if !mkf_row_optional_cols_ok(row_idx, ra_col, &pos_vel_cols) {
+                continue;
+            }
+            rows.push((t, tbl_idx, row_idx));
+        }
+    }
+
+    rows.sort_by(|a, b| {
+        a.0.total_cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+
+    let mut merged_times = Vec::with_capacity(rows.len());
+    let mut merged_cols: HashMap<String, Vec<f64>> = col_keys
+        .iter()
+        .map(|k| (k.clone(), Vec::with_capacity(rows.len())))
+        .collect();
+    let mut last_t = f64::NEG_INFINITY;
+
+    for (t, tbl_idx, row_idx) in rows {
+        if t - last_t < 1.0e-2 {
+            continue;
+        }
+        merged_times.push(t);
+        for (key, slice_opt) in col_keys.iter().zip(table_col_slices[tbl_idx].iter()) {
+            let val = slice_opt
+                .and_then(|c| c.get(row_idx).copied())
+                .unwrap_or(0.0);
+            merged_cols.get_mut(key).unwrap().push(val);
+        }
+        last_t = t;
     }
 
     MkfTable::from_columns(merged_times, merged_cols).map_err(|e| LaxpcError::Core(e.to_string()))
@@ -304,9 +434,7 @@ pub fn generate_standard_gti(
         }
 
         // Diurnal SAA exit longitude extension (`laxpcl1.f:1321-1327`)
-        if cfg.enable_diurnal_saa_extension
-            && ((lon > 0.0 && lon < 3.0) || (i < 2 && lon < 40.0))
-        {
+        if cfg.enable_diurnal_saa_extension && ((lon > 0.0 && lon < 3.0) || (i < 2 && lon < 40.0)) {
             let tu0 = xb.rem_euclid(cfg.diurnal_period_sec);
             saaex = cfg.saa_exit_lon_deg;
             if (tu0 > 1.0e4 && tu0 < 3.5e4 && nday_approx > 1104.0)

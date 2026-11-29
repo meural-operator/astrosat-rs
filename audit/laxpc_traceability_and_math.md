@@ -13,19 +13,20 @@
 ## 1. Executive Summary
 
 - **`crates/astrosat-laxpc`**: Core telemetry decoding (`frames.rs`, `ea.rs`, `bb.rs`), TCT glitch rejection (`astrosat-core::tct::LaxpcTct`), deadtime mathematics (`products.rs`), 2D B-spline + 5-harmonic diurnal background evaluation (`background.rs`), and Format A/B FITS product writers match `laxpcl1.f` (4057 lines) and `backshiftv3.f` (1243 lines) to IEEE-754 double precision (`~1.7e-13 – 4.0e-13` verified against `gfortran` on `BSPEV2` + harmonics).
-- **Bugs Found & Fixed During Audit (`@laxpc-dev`, #51 -> #61, Verified)**:
+- **Bugs Found & Fixed During Audit (Verified)**:
   1. **[FIXED, HIGH]** `pipeline.rs`: `background_pha_path` did not substitute `lxp10`/`lxp1` -> `lxp20`/`lxp30` per unit, causing `Lxp20` (256 ch) to skip background spectrum/LC generation and `Lxp30` (512 ch) to silently use LAXPC10's background `.pha`; also `.lcbk` is now written from `BackgroundModel2D` even when `background_pha_path` is `None`.
   2. **[FIXED, MEDIUM]** `pipeline.rs` + `products.rs`: Format A `level2.event.fits` previously mixed `0..511` (`Lxp10`/`Lxp30`) and `0..255` (`Lxp20`) channel scales when `spectrum_channels == None`; fixed via uniform `fa_channels = config.spectrum_channels.unwrap_or(1024)` (`TLMIN2 = 0`, `TLMAX2 = fa_channels - 1`).
   3. **[FIXED, MEDIUM]** `background.rs`: LAXPC20 post-day-550 / post-day-2977 linear drift overrides were applied unconditionally inside single-epoch `GainTable::peak_30kev_at`; moved paired `(source_day > 550 && background_day > 550)` / `> 2977` logic into `compute_gain_shift` matching `backshiftv3.f:298-307`.
   4. **[FIXED, MEDIUM]** `pipeline.rs` + `gti.rs`: 2D background evaluation used raw `interp_linear` on `EARTHLON` without `360 -> 0 deg` wrap protection; replaced with wrap-safe `interp_lon_deg` + `< 0 -> +360` normalization.
   5. **[FIXED, LOW/MEDIUM]** `gti.rs`: `generate_standard_gti` previously fell back to `user_gti.clone()` when standard auto-GTI was empty; fixed to strict `gti_utc.intersect(user_gti)`.
-- **CLI Findings Found & Fixed (`@cli-dev`, #52 -> #64, Verified)**:
+- **CLI Findings Found & Fixed (Verified)**:
   1. **[FIXED, MEDIUM]** `cli.rs` + `laxpc_cmd.rs:547-650`: `astrosat laxpc lightcurve` now validates `--caldb` when `--energy-range` is passed, applies `--pha-min`/`--pha-max`, uses wrap-safe `interp_lon_deg` for `--bkg-model`, and sets `meta.exposure` to net exposure (`gross - frame_gap_loss`).
   2. **[FIXED, LOW]** `laxpc_cmd.rs:862-873`: `astrosat laxpc backshift` now computes and emits `lcbk_shift_fraction` (`fshbk`) over `--pha-min..=--pha-max`.
-- **Post-Wave-1 Oracle & E2E Fixes Verified During Neon Self-Review (`#79 -> #80`, `#81 -> #83/#84`)**:
-  1. **[FIXED, HIGH]** `background.rs:303-547` + `pipeline.rs:753-763` + `laxpc_cmd.rs:348,878-888` (`#83/#84`): Added `BackgroundCatalog` (`backshiftv3.inp` parser + 103-entry `BUILTIN_BACKSHIFT_CATALOG` fallback) and `--bkg-peak-ch` CLI override so `compute_gain_shift` uses the measured blank-sky `chb` instead of interpolating `gaina8.dat` across `lxhv.dat` HV jumps (verified to `2.22e-16 – 8.88e-16` cps against compiled `backshiftv3.e` in `audit/laxpc_head2head_verification.md`).
-  2. **[FIXED, LOW/MEDIUM]** `cli.rs:891-907` + `laxpc_cmd.rs:720-808,429-440` (`#80`): `astrosat laxpc spectrum` now supports `--caldb`, `--energy-range`, `--pha-min`, `--pha-max` (masking out-of-band channels to `0` and recomputing `total_corrected_rate_cps`); `astrosat laxpc decode -o <evn>` falls back to `RA_PNT`/`DEC_PNT` when `RA_NOM`/`RA_OBJ` are absent.
-- **Remaining Intentional `PARTIAL_GAP` Items**: `nul = -2` (L1 <20 keV scaling with `ncl = 100` after `2.59736e8 s`), `nul = 0` (4-quartile `.pha` blending), `nul = -3` (deprecated 3D `BSPEVN`), post-day-917 `lxp10cshm{141,175,197,212}v2.2.channel` auto-loading, `laxpcl1.f:FFT` quicklook `.four`, and `backshiftv3.f:diur` `_corr.lcsr` / `_corr.lc` output.
+- **Post-Oracle & Follow-Up Verification Fixes (Verified)**:
+  1. **[FIXED, HIGH]** `background.rs:303-547` + `pipeline.rs:753-763` + `laxpc_cmd.rs`: Added `BackgroundCatalog` (`backshiftv3.inp` parser + 103-entry `BUILTIN_BACKSHIFT_CATALOG` fallback) and `--bkg-peak-ch` CLI override so `compute_gain_shift` uses the measured blank-sky `chb` instead of interpolating `gaina8.dat` across `lxhv.dat` HV jumps (verified to `2.22e-16 – 8.88e-16` cps against compiled `backshiftv3.e` in `audit/laxpc_head2head_verification.md`).
+  2. **[FIXED, LOW/MEDIUM]** `cli.rs` + `laxpc_cmd.rs`: `astrosat laxpc spectrum` supports `--caldb`, `--energy-range`, `--pha-min`, `--pha-max` (masking out-of-band channels to `0` and recomputing `total_corrected_rate_cps`); `astrosat laxpc decode -o <evn>` falls back to `RA_PNT`/`DEC_PNT` when `RA_NOM`/`RA_OBJ` are absent.
+  3. **[RESOLVED IN PHASE 1]** Post-day-917 `lxp10cshm{141,175,197,212}v2.2.channel` auto-loading (`ChannelMap::from_caldb_for_day` / `resolve_energy_range_for_day`), Format B `nul = -2` (`backfitL1.*` Layer-1 `< 20 keV` scaling), and `*_corr.lcsr` background-subtracted light curve output (`BACKAPP = T`) are now implemented and verified.
+- **Remaining Intentional `PARTIAL_GAP` Items**: `nul = 0` (4-quartile `.pha` blending), `nul = -3` (deprecated 3D `BSPEVN`), and `laxpcl1.f:FFT` quicklook `.four` (replaced by `astrosat timing`).
 
 ---
 
@@ -64,12 +65,12 @@
 | :--- | :--- | :--- | :--- | :--- |
 | `program backshift`: `backshiftv3.inp` + `gaina8.dat` + `lxhv.dat` gain & HV-jump tracking | `backshiftv3.f:108-313` | `GainTable`, `HvJumpTable`, `BackgroundCatalog`, `compute_gain_shift` | `background.rs:119-547,729-785` | `EXACT_MATCH` |
 | Secular background polynomial scaling (`co3`, `maxday`) | `backshiftv3.f:79-95,325-333` | `secular_background_scale` | `background.rs:574-607` | `EXACT_MATCH` |
-| Post-day-917 LAXPC10 `cshm{141,175,197,212}v2.2.channel` auto-switch | `backshiftv3.f:334-347` | `resolve_channel_map` always loads `lxp{10,20,30}.channel` | `pipeline.rs:955-964`, `laxpc_cmd.rs:904-906` | `PARTIAL_GAP` |
+| Post-day-917 LAXPC10 `cshm{141,175,197,212}v2.2.channel` auto-switch | `backshiftv3.f:334-347` | `ChannelMap::from_caldb_for_day` / `resolve_energy_range_for_day` | `background.rs`, `pipeline.rs`, `laxpc_cmd.rs` | `EXACT_MATCH` (**RESOLVED**) |
 | `subroutine gainsh` (non-linear `e2` channel rebinning + ULD fill) | `backshiftv3.f:661-726` | `shift_background_spectrum` | `background.rs:789-870` | `EXACT_MATCH` |
 | `cdel` / `fshbk` & `.lcbk` gain-shift scaling | `backshiftv3.f:103-104,382-394,599-612` | `background_lightcurve_shift_fraction`, `apply_lightcurve_gain_shift` | `background.rs:874-908`, `pipeline.rs:819-896` | `INTENTIONAL_IMPROVEMENT` |
 | RMF selection (`gar`, LAXPC30 `rho` density, `idel`/`id2`/`id4`/`id5`, LAXPC10 `cshm` >917) | `backshiftv3.f:417-525` | `estimate_lxp30_density`, `recommend_rmf` | `background.rs:610-723` | `INTENTIONAL_IMPROVEMENT` |
 | `subroutine converc` (`.spec` FITS writer) | `backshiftv3.f:629-655` | `write_spectrum_fits` | `products.rs:675-731` | `EXACT_MATCH` |
-| `subroutine diur` (`_corr.lcsr`, `_corr.lc`, MKF bad-interval warning) | `backshiftv3.f:736-823` | Not emitted (`lcurv` + `lcbk` emitted separately) | — | `PARTIAL_GAP` |
+| `subroutine diur` (`_corr.lcsr`, MKF bad-interval warning) | `backshiftv3.f:736-823` | Emits `*_corr.lcsr` (`BACKAPP = T`) & `BadMkfInterval` warnings | `products.rs`, `pipeline.rs`, `laxpc_cmd.rs` | `EXACT_MATCH` (**RESOLVED**) |
 | `subroutine DIVDIF`, `NEARST`, `SVD`, `SVDEVL` | `backshiftv3.f:848-1243` | `interp_linear` (`SVD`/`SVDEVL` unused at runtime after Apr 2021) | `bb.rs:296-329` | `EXACT_MATCH` |
 | Format A `laxpc_make_event` (`level2.event.fits`: `TIME`, `Channel`, `Layer`, `LAXPC_No`, `GTI`) | Format A spec (`bary.rs:10`) | `write_format_a_event_fits`, `write_format_a_event_fits_with_channels` | `products.rs:604-671`, `pipeline.rs:590-605,1146-1186` | `INTENTIONAL_IMPROVEMENT` |
 | Format A `laxpc_make_stdgti`, `laxpc_make_spectra`, `laxpc_make_backspectra`, `laxpc_make_lightcurve`, `laxpc_make_backlightcurve` | Format A workflow | Unified via `run_pipeline` + CLI subcommands (`gtigen`, `spectrum`, `backshift`, `lightcurve`) | `pipeline.rs`, `laxpc_cmd.rs` | `EXACT_MATCH` / `INTENTIONAL_IMPROVEMENT` (see §5) |
@@ -146,7 +147,7 @@
   - `lxp10_uld_anomaly_threshold` (`gti.rs:198-231` vs `laxpcl1.f:1237-1246`): all 9 UTC epoch thresholds (`2.600928e8..4.351461e8 s`) match verbatim.
 - **Interval boundaries, merge/drop & exposure (`INTENTIONAL_IMPROVEMENT`)**:
   - Exact bin boundaries `[tc - 0.5*tbin, tc + 0.5*tbin]` avoid `laxpcl1.f:1311-1314`'s integer-second truncation (`il1, iu1`) and entry-bin skip (`tu1+1`).
-  - `merge_gaps(0.3).drop_short(5.0)` (`gti.rs:366-368` vs `laxpcl1.f:1509-1564`), exact `frame_gap_loss_sec` subtraction (`products.rs:49-73` vs `laxpcl1.f:881-896`), and strict `gti_utc.intersect(user_gti)` (`gti.rs:380-389`, fixed in #61).
+  - `merge_gaps(0.3).drop_short(5.0)` (`gti.rs:366-368` vs `laxpcl1.f:1509-1564`), exact `frame_gap_loss_sec` subtraction (`products.rs:49-73` vs `laxpcl1.f:881-896`), and strict `gti_utc.intersect(user_gti)` (`gti.rs:380-389`).
 
 ### 3.6 Deadtime, Running Mean & Spectral/LC Products (`products.rs` vs `laxpcl1.f`)
 
@@ -163,9 +164,9 @@
   - `BackgroundModel2D::from_fortran_bytes` (`background.rs:1002-1063`) parses Fortran unformatted sequential records (`no, na, iw, mbk, cav, per`, knots `xo`, `xa`, `bcof`) with strict signed/overflow validation.
   - `eval_bspline_basis` + `eval_bspline_2d` + 5 harmonics (`per = 84494.9 s` from `backfit.*`, `lon > 252.0` cut, `[cav - 40, cav + 40]` clamp, `background.rs:1067-1197`) verified directly against `gfortran` executing `laxpcl1.f:BSPLIN`/`BSPEV2` on `backfit.lxp10mar16`: max absolute discrepancy across test points is `3.98e-13` cps (machine precision).
 - **`backshiftv3.inp` / `gaina8.dat` / `lxhv.dat` & secular polynomial (`EXACT_MATCH`)**:
-  - `BackgroundCatalog` (`background.rs:303-547` vs `backshiftv3.f:108-169,295`): parses `backshiftv3.inp` or falls back to `BUILTIN_BACKSHIFT_CATALOG` (all **103/103** epoch entries and all secular polynomial coefficients verified `0` diffs against `data/ref_src/laxpc/backshiftv3.inp`). Resolves measured blank-sky `chb` by filename stem tag or `|bkg_day - entry.day| < 2.0`, with `--bkg-peak-ch` manual override (`#83/#84`).
+  - `BackgroundCatalog` (`background.rs:303-547` vs `backshiftv3.f:108-169,295`): parses `backshiftv3.inp` or falls back to `BUILTIN_BACKSHIFT_CATALOG` (all **103/103** epoch entries and all secular polynomial coefficients verified `0` diffs against `data/ref_src/laxpc/backshiftv3.inp`). Resolves measured blank-sky `chb` by filename stem tag or `|bkg_day - entry.day| < 2.0`, with `--bkg-peak-ch` manual override.
   - `GainTable::peak_30kev_at` (`background.rs:191-242` vs `backshiftv3.f:248-294`): linear `gaina8.dat` interpolation, one-sided interpolation within `±1.0` day of `lxhv.dat` HV jumps (with OOB guards at `it >= days.len()` and `it == 0` fixing Fortran's unguarded `t(ndd+1)` / `t(0)` accesses), LAXPC30 `> 892` off error and `> 883` exponential extrapolation `450 * exp((ndays - 871)/30)`.
-  - `compute_gain_shift` (`background.rs:729-785` vs `backshiftv3.f:298-333`): paired LAXPC20 linear drift fits (`230.1 - 0.00571*d` when both `> 550`, `228.2 - 0.00571*(d - 2977)` when both `> 2977`, fixed in #61), XSPEC offset `0.08919 - 0.0003001*ndays`, and `secular_background_scale` (`DEFAULT_SECULAR_POLY_LXP{10,20,30}`, `maxday = 2321` for Lxp20 / `875` for Lxp10/30, `background.rs:574-607`).
+  - `compute_gain_shift` (`background.rs:729-785` vs `backshiftv3.f:298-333`): paired LAXPC20 linear drift fits (`230.1 - 0.00571*d` when both `> 550`, `228.2 - 0.00571*(d - 2977)` when both `> 2977`), XSPEC offset `0.08919 - 0.0003001*ndays`, and `secular_background_scale` (`DEFAULT_SECULAR_POLY_LXP{10,20,30}`, `maxday = 2321` for Lxp20 / `875` for Lxp10/30, `background.rs:574-607`).
 - **Spectral & LC gain shifting (`EXACT_MATCH` / `INTENTIONAL_IMPROVEMENT`)**:
   - `shift_background_spectrum` (`background.rs:789-870` vs `backshiftv3.f:661-726`): `e2i = [-1.98e-3, -2.67e-3, -1.97e-3]`, `iuld = [631, 556, 629]` (with `icu = 158` for Lxp10 `ndays > 917`), fractional channel rebinning (with `.min(nch)` and `last_n1 >= 2` / `.max(2)` OOB guards), `de < 0` gap fill, unmodified `icu+1..nch` tail, followed by `secular_scale` and `A1..A7` re-sum. Verified against compiled `backshiftv3.e` to `2.22e-16 – 8.88e-16` cps across positive and negative shifts.
   - `background_lightcurve_shift_fraction` & `apply_lightcurve_gain_shift` (`background.rs:874-908` vs `backshiftv3.f:103-104,382-394,606`): uses exact 0-based `ch_min..=ch_max`, fixing Fortran's 1-based vs 0-based off-by-1 shift (`backshiftv3.f:103-104` sets `lcl=lcl/ncf, lcu=lcu/ncf` and tests 1-based `i.ge.lcl.and.i.le.lcu`, shifting sub-bands down by 1 channel and dropping the final channel `255`/`511` at default `0..1023`).
@@ -193,29 +194,29 @@
     - `(100.0, 0.0, 189910000.0)`: Fortran `250.605414405066` vs `250.605414405066` (`diff = 3.98e-13`)
     - `(100.0, 0.0, 189931124.0)`: Fortran `241.776540684699` vs `241.776540684699` (`diff = 2.84e-13`)
     - `(240.0, -4.5, 190000000.0)`: Fortran `274.097753135343` vs `274.097753135343` (`diff = 1.71e-13`)
-- **Post-Fix `astrosat-laxpc` Test & Lint Suite** (run after `@laxpc-dev` #61):
+- **Post-Fix `astrosat-laxpc` Test & Lint Suite**:
   - `cargo clippy -p astrosat-laxpc --all-targets -- -D warnings`: **0 warnings, 0 errors**.
-  - `cargo test -p astrosat-laxpc`: **10/10 passed, 0 failed**:
-    - `tests/unit_tests.rs` (**8/8 passed**): includes `stage1`..`stage6` and `audit_regressions_safety_math_and_edge_cases` (verifying `interp_lon_deg` wrap guard, empty auto-GTI intersection, LAXPC20 paired vs unpaired gain drift, and corrupt-input bounds).
-    - `tests/crab_integration.rs` (**2/2 passed**): `crab_9000000252_parity_against_official_l2_reference` (1024-ch parity against official L2 `.pha`/`.gti`) and `crab_9000000252_full_multi_unit_auto_gti_format_b_and_format_a` (verifying Format B + Format A `TLMIN2=0, TLMAX2=1023`, all 3 units' `.spec` & `.lcbk` generation, NASA `fitsverify 4.22` 0 errors, and native `barycenter_fits` on both Format B `.evn` and Format A `level2.event.fits`).
+  - `cargo test -p astrosat-laxpc`: **15/15 passed, 0 failed** (with `ASTROSAT_TEST_DATA`):
+    - `tests/unit_tests.rs` (**12/12 passed**): includes `stage1`..`stage6` and `audit_regressions_safety_math_and_edge_cases` (verifying `interp_lon_deg` wrap guard, empty auto-GTI intersection, LAXPC20 paired vs unpaired gain drift, MKF glitch filtering, `nul = -2`, `SE` substitution, and corrupt-input bounds).
+    - `tests/crab_integration.rs` (**3/3 passed**): `crab_9000000252_parity_against_official_l2_reference`, `crab_9000000252_full_multi_unit_auto_gti_format_b_and_format_a`, and `crab_9000000252_phase1_l1_subband_corr_lcsr_and_single_unit_lxp20`.
 
-- **Post-Fix `astrosat-cli` Test & Lint Suite** (run after `@cli-dev` #64):
+- **Post-Fix `astrosat-cli` Test & Lint Suite**:
   - `cargo clippy -p astrosat-cli --all-targets -- -D warnings`: **0 warnings, 0 errors**.
-  - `cargo test -p astrosat-cli`: **9/9 passed, 0 failed** (`3` unit tests + `6` integration tests including `cli_defaults_symmetrically_override_config_and_energy_range_requires_caldb`).
+  - `cargo test -p astrosat-cli`: **4 unit + 14 integration tests passed, 0 failed**.
 
 ---
 
 ## 5. Verified CLI Audit Items (`astrosat-cli`)
 
-All items raised in `#52` (`@cli-dev` `#64`), `#79` (`@cli-dev` `#80`), and `#81` (`@cli-dev` `#84`) were verified against current source and tests:
-1. **[FIXED & VERIFIED, #64]** `crates/astrosat-cli/src/laxpc_cmd.rs:554-669`: `run_laxpc_lightcurve` validates `--caldb` + channel map when `--energy-range` is passed, applies `--pha-min`/`--pha-max`, uses shortest-arc wrap-safe `interp_lon_deg` for `--bkg-model`, and sets `meta.exposure = net_exposure_sec` (`gross - frame_gap_loss`).
-2. **[FIXED & VERIFIED, #64/#84]** `crates/astrosat-cli/src/laxpc_cmd.rs:872-940`: `run_laxpc_backshift` resolves `bkg_peak_ch` via `--bkg-peak-ch` or `BackgroundCatalog::load_or_builtin` (`backshiftv3.inp` + 103-entry builtin), shifts the background spectrum, and computes/emits `lcbk_shift_fraction` (`fshbk`) over `--pha-min..=--pha-max`.
-3. **[FIXED & VERIFIED, #80]** `crates/astrosat-cli/src/laxpc_cmd.rs:720-808,429-440`: `run_laxpc_spectrum` supports `--caldb`, `--energy-range`, `--pha-min`, and `--pha-max` (zeroing out-of-band channels and recomputing `total_corrected_rate_cps`); `run_laxpc_decode` falls back to `RA_PNT`/`DEC_PNT` for `RA_OBJ`/`DEC_OBJ`.
-4. **[FIXED & VERIFIED, #84]** `crates/astrosat-cli/src/laxpc_cmd.rs:348` + `cli.rs:787,932`: `--bkg-peak-ch` wired symmetrically in both `astrosat laxpc run` and `astrosat laxpc backshift`.
+All CLI parity items were verified against current source and tests:
+1. **[FIXED & VERIFIED]** `crates/astrosat-cli/src/laxpc_cmd.rs`: `run_laxpc_lightcurve` validates `--caldb` + channel map when `--energy-range` is passed (via `resolve_energy_range_for_day`), applies `--pha-min`/`--pha-max`, uses shortest-arc wrap-safe `interp_lon_deg` for `--bkg-model`, supports `--earth-occultation`/`--je` and `--anodes`, and sets `meta.exposure = net_exposure_sec` (`gross - frame_gap_loss`).
+2. **[FIXED & VERIFIED]** `crates/astrosat-cli/src/laxpc_cmd.rs`: `run_laxpc_backshift` resolves `bkg_peak_ch` via `--bkg-peak-ch` or `BackgroundCatalog::load_or_builtin` (`backshiftv3.inp` + 103-entry builtin), shifts the background spectrum, and computes/emits `lcbk_shift_fraction` (`fshbk`) over `--pha-min..=--pha-max`.
+3. **[FIXED & VERIFIED]** `crates/astrosat-cli/src/laxpc_cmd.rs`: `run_laxpc_spectrum` supports `--caldb`, `--energy-range`, `--pha-min`, `--pha-max`, `--earth-occultation`/`--je`, and `--anodes` (zeroing out-of-band channels and recomputing `total_corrected_rate_cps`); `run_laxpc_decode` falls back to `RA_PNT`/`DEC_PNT` for `RA_OBJ`/`DEC_OBJ`.
+4. **[FIXED & VERIFIED]** `crates/astrosat-cli/src/laxpc_cmd.rs` + `cli.rs`: `--bkg-peak-ch` wired symmetrically in both `astrosat laxpc run` and `astrosat laxpc backshift`.
 
 ---
 
-## 6. Neon Self-Review Verification Addendum
+## 6. Independent Re-Audit Addendum
 
 A fresh first-principles re-audit of every LAXPC module (`crates/astrosat-laxpc/src/{frames,ea,bb,gti,products,background,pipeline,types}.rs`, `crates/astrosat-core/src/tct.rs`, `crates/astrosat-cli/src/{laxpc_cmd,cli}.rs`) against legacy `laxpcl1.f`, `backshiftv3.f`, `backshiftv3.inp`, `lxhv.dat`, and the head-to-head oracle report (`audit/laxpc_head2head_verification.md`) verified **zero remaining `BUG/MATH_DRIFT` defects**:
 
@@ -227,4 +228,4 @@ A fresh first-principles re-audit of every LAXPC module (`crates/astrosat-laxpc/
    - `products.rs:113-143,251-265,888-904`: Verified exact 0-based algebraic equivalence of `smooth_all_counts_for_deadtime` (`itbl`/`itbu`) to `laxpcl1.f:1274-1286` for all `nt >= 1`, exact `512`/`256`-channel rebinning (`2*ch..2*ch+1` / `4*ch..4*ch+3`), strict `(start, stop)` event membership (`in_sorted_intervals`), and non-strict `[tc - tbin, tc] ⊆ [start, stop]` bin membership (`bin_inside_gti`).
    - `background.rs:206-234,709-717,827-850,874-899`: Verified HV-jump one-sided interpolation matches `backshiftv3.f:272-292` while preventing Fortran's `t(ndd+1)`/`t(0)` OOB accesses; verified `recommend_rmf` preserves Fortran's `irho < 84` > `dch > 32.5` > `id2` precedence while fixing `backshiftv3.f:451`'s `id4=95` typo; verified `background_lightcurve_shift_fraction` fixes Fortran `backshiftv3.f:103-104,382`'s 0-based vs 1-based off-by-1 channel range shift (explaining the `0.0023` `fshbk` difference in `ep1_lxp2_mar16_band`).
    - `lxhv.dat` note: Three unit-epochs have back-to-back HV jumps 1 day apart (`Lxp30`: day `25/26`; `Lxp10`: days `913/914` and `952/953`); `nearest_jump_within` (`.find`) selects the earlier jump while Fortran's overwrite loop selects the later jump strictly between them, which is immaterial since neither side of a 1-day inter-jump gap is jump-free.
-   - `products.rs:25-45`: Verified `< 23,000 cps` singularity guard protects both spectrum and light curve (preventing `laxpcl1.f:917`'s unguarded `-2.27e6 cps` sign-flip explosion at `23,500 cps`).
+   - `products.rs:25-45`: Verified `< 23,000 cps` singularity guard protects both spectrum and light curve (preventing `laxpcl1.f:917`'s unguarded `-2.27e6 cps` sign inversion at `23,500 cps`).

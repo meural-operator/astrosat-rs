@@ -1,0 +1,55 @@
+name: Bug Report
+description: Report a bug, numerical discrepancy, FITS compliance issue, or Studio UI defect in astrosat-rs
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thank you for reporting an issue in `astrosat-rs`. Please share reproducible details below.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component / Instrument
+      options:
+        - CZTI pipeline (`astrosat czti`)
+        - LAXPC pipeline (`astrosat laxpc`)
+        - Barycentric correction / timing (`astrosat bary` / `timing`)
+        - FITS I/O / validate / inspect (`astrosat-fits`)
+        - AstroSat Studio (`astrosat ui`)
+        - Build / install / benchmarks
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: "`astrosat --version` & Rust version"
+      placeholder: "e.g., astrosat 0.1.0, rustc 1.88.0"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating System
+      placeholder: "e.g., Ubuntu 24.04 x86_64, macOS 15 arm64, Windows 11"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the observed behavior vs. expected behavior (or legacy/fitsverify comparison).
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproducible command / ObsID / FITS details
+      render: bash
+      placeholder: "astrosat czti run --input ... --caldb ... --output ..."
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Command output / error logs
+      render: text

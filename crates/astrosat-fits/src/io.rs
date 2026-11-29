@@ -1,14 +1,17 @@
 //! Memory-mapped FITS file reader and buffered streaming writer.
 
 use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Read, Write};
 use std::path::Path;
 
+use flate2::read::MultiGzDecoder;
 use memmap2::Mmap;
 
 use crate::bintable::BinTableRef;
 use crate::card::Header;
-use crate::checksum::{compute_hdu_checksums, verify_hdu_checksum, FITS_BLOCK_SIZE};
+use crate::checksum::{
+    compute_hdu_checksums, try_compute_hdu_checksums, verify_hdu_checksum, FITS_BLOCK_SIZE,
+};
 use crate::error::{FitsError, Result};
 use crate::image::ImageRef;
 
@@ -52,6 +55,7 @@ struct HduIndex {
 pub struct FitsFile {
     store: BackingStore,
     hdus: Vec<HduIndex>,
+    compressed: bool,
 }
 
 impl FitsFile {
@@ -80,16 +84,32 @@ impl FitsFile {
         Self::from_store(BackingStore::Owned(bytes))
     }
 
-    fn from_store(store: BackingStore) -> Result<Self> {
+    fn from_store(mut store: BackingStore) -> Result<Self> {
+        let mut compressed = false;
+        if store.as_bytes().starts_with(&[0x1F, 0x8B]) {
+            let mut decoder = MultiGzDecoder::new(store.as_bytes());
+            let mut decompressed = Vec::new();
+            decoder.read_to_end(&mut decompressed)?;
+            if decompressed.is_empty() {
+                return Err(FitsError::InvalidBlockAlignment(
+                    "decompressed FITS data is empty (0 bytes)".into(),
+                ));
+            }
+            store = BackingStore::Owned(decompressed);
+            compressed = true;
+        } else if store.as_bytes().is_empty() {
+            return Err(FitsError::InvalidBlockAlignment(
+                "FITS file is empty (0 bytes)".into(),
+            ));
+        }
+
         let buf = store.as_bytes();
         let mut hdus = Vec::new();
         let mut offset = 0usize;
 
         while offset < buf.len() {
             // Stop gracefully if only trailing NUL/space padding remains after a valid HDU.
-            if !hdus.is_empty()
-                && buf[offset..].iter().all(|&b| b == 0 || b == b' ')
-            {
+            if !hdus.is_empty() && buf[offset..].iter().all(|&b| b == 0 || b == b' ') {
                 break;
             }
             if buf.len() - offset < FITS_BLOCK_SIZE {
@@ -151,10 +171,8 @@ impl FitsFile {
                 )));
             }
 
-            let actual_padded = data_start
-                .saturating_add(data_padded_len)
-                .min(buf.len())
-                - data_start;
+            let actual_padded =
+                data_start.saturating_add(data_padded_len).min(buf.len()) - data_start;
 
             hdus.push(HduIndex {
                 kind,
@@ -170,10 +188,26 @@ impl FitsFile {
         }
 
         if hdus.is_empty() {
-            return Err(FitsError::InvalidHeader("no HDUs found in FITS file".into()));
+            return Err(FitsError::InvalidHeader(
+                "no HDUs found in FITS file".into(),
+            ));
         }
 
-        Ok(Self { store, hdus })
+        Ok(Self {
+            store,
+            hdus,
+            compressed,
+        })
+    }
+
+    /// Total uncompressed FITS stream size in bytes (logical FITS byte length).
+    pub fn total_bytes(&self) -> usize {
+        self.store.as_bytes().len()
+    }
+
+    /// Returns `true` if the source FITS stream was transparently gzip-decompressed.
+    pub fn is_compressed(&self) -> bool {
+        self.compressed
     }
 
     pub fn len(&self) -> usize {
@@ -224,11 +258,10 @@ impl FitsFile {
 
     pub fn iter_hdus(&self) -> impl Iterator<Item = HduRef<'_>> {
         let buf = self.store.as_bytes();
-        self.hdus.iter().enumerate().map(move |(index, meta)| HduRef {
-            index,
-            meta,
-            buf,
-        })
+        self.hdus
+            .iter()
+            .enumerate()
+            .map(move |(index, meta)| HduRef { index, meta, buf })
     }
 
     pub fn hdu_names(&self) -> Vec<String> {
@@ -398,6 +431,11 @@ impl Hdu {
     pub fn update_checksums(&mut self) -> (u32, String) {
         compute_hdu_checksums(&mut self.header, &self.data)
     }
+
+    /// Fallible version of [`Hdu::update_checksums`].
+    pub fn try_update_checksums(&mut self) -> Result<(u32, String)> {
+        try_compute_hdu_checksums(&mut self.header, &self.data)
+    }
 }
 
 /// Streaming / buffered FITS 4.0 writer.
@@ -422,7 +460,7 @@ impl<W: Write> FitsWriter<W> {
     }
 
     pub fn write_hdu(&mut self, hdu: &Hdu) -> Result<()> {
-        let hdr_bytes = hdu.header.to_fits_bytes();
+        let hdr_bytes = hdu.header.to_fits_bytes()?;
         self.writer.write_all(&hdr_bytes)?;
 
         if !hdu.data.is_empty() {
@@ -450,7 +488,7 @@ impl<W: Write> FitsWriter<W> {
     }
 
     pub fn write_hdu_with_checksum(&mut self, hdu: &mut Hdu) -> Result<()> {
-        hdu.update_checksums();
+        hdu.try_update_checksums()?;
         self.write_hdu(hdu)
     }
 
@@ -461,11 +499,7 @@ impl<W: Write> FitsWriter<W> {
 }
 
 /// Convenience helper to write a sequence of HDUs to disk.
-pub fn write_fits(
-    path: impl AsRef<Path>,
-    hdus: &mut [Hdu],
-    with_checksums: bool,
-) -> Result<()> {
+pub fn write_fits(path: impl AsRef<Path>, hdus: &mut [Hdu], with_checksums: bool) -> Result<()> {
     let mut writer = FitsWriter::create(path)?;
     for hdu in hdus.iter_mut() {
         if with_checksums {

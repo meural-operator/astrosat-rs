@@ -11,8 +11,12 @@ env:
 
 jobs:
   rust:
-    name: Rust Clippy, Test & Release Binary Audit
-    runs-on: ubuntu-latest
+    name: ${{ matrix.os }} (fmt, clippy, doc, test, audit, bench)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -20,35 +24,77 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: rustfmt, clippy
 
       - name: Cache Cargo registry & build artifacts
         uses: Swatinem/rust-cache@v2
 
+      - name: Check formatting
+        run: cargo fmt --all --check
+
       - name: Clippy (strict, zero warnings)
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
-      - name: Test workspace
-        run: cargo test --workspace
+      - name: Build workspace documentation
+        run: cargo doc --locked --workspace --no-deps
 
-      - name: Build release CLI binary
-        run: cargo build --release -p astrosat-cli
+      - name: Test workspace (offline)
+        run: cargo test --locked --workspace
 
-      - name: Verify zero external C/Fortran scientific dependencies
+      - name: Build release binaries
+        run: cargo build --locked --release -p astrosat-cli -p astrosat-bench
+
+      - name: Verify zero external C/Fortran/OpenSSL dependencies
+        shell: bash
         run: |
-          LDD_OUT="$(ldd target/release/astrosat)"
-          echo "$LDD_OUT"
-          if echo "$LDD_OUT" | grep -qiE 'cfitsio|heasoft|gfortran|glog|pil|openssl|libssl|libcrypto'; then
-            echo "ERROR: Unexpected external C/Fortran/OpenSSL runtime dependency detected!" >&2
-            exit 1
+          BIN="target/release/astrosat"
+          if [[ ! -x "$BIN" && -x "target/release/astrosat.exe" ]]; then
+            BIN="target/release/astrosat.exe"
+          fi
+          FORBIDDEN_LIBS='cfitsio|heasoft|gfortran|glog|pil|openssl|libssl|libcrypto'
+          if command -v ldd >/dev/null 2>&1; then
+            LDD_OUT="$(ldd "$BIN")"
+            echo "$LDD_OUT"
+            if echo "$LDD_OUT" | grep -qiE "$FORBIDDEN_LIBS"; then
+              echo "ERROR: Unexpected external C/Fortran/OpenSSL runtime dependency detected!" >&2
+              exit 1
+            fi
+          elif command -v otool >/dev/null 2>&1; then
+            OTOOL_OUT="$(otool -L "$BIN")"
+            echo "$OTOOL_OUT"
+            if echo "$OTOOL_OUT" | grep -qiE "$FORBIDDEN_LIBS"; then
+              echo "ERROR: Unexpected external C/Fortran/OpenSSL runtime dependency detected!" >&2
+              exit 1
+            fi
+          else
+            echo "Skipping POSIX shared-library audit on Windows."
           fi
 
-      - name: Smoke-test CLI help
+      - name: Smoke-test CLI help (root + 29 subcommands)
+        shell: bash
         run: |
-          ./target/release/astrosat --help
-          ./target/release/astrosat czti --help
-          ./target/release/astrosat laxpc --help
-          ./target/release/astrosat bary --help
-          ./target/release/astrosat inspect --help
-          ./target/release/astrosat validate --help
-          ./target/release/astrosat timing --help
+          BIN="target/release/astrosat"
+          if [[ ! -x "$BIN" && -x "target/release/astrosat.exe" ]]; then
+            BIN="target/release/astrosat.exe"
+          fi
+          "$BIN" --help >/dev/null
+          "$BIN" ui --help >/dev/null
+          for sub in czti laxpc bary inspect validate timing; do
+            "$BIN" "$sub" --help >/dev/null
+          done
+          for csub in run decode bunchclean pha2energy gtigen gaas datasel clean evtencor evtclean dpigen image bindata addspec flagbadpix; do
+            "$BIN" czti "$csub" --help >/dev/null
+          done
+          for lsub in run decode gtigen lightcurve spectrum backshift orbit; do
+            "$BIN" laxpc "$lsub" --help >/dev/null
+          done
+          echo "PASS: All 30 CLI --help checks passed."
+
+      - name: Synthetic benchmark smoke check
+        shell: bash
+        run: |
+          BENCH="target/release/astrosat-bench"
+          if [[ ! -x "$BENCH" && -x "target/release/astrosat-bench.exe" ]]; then
+            BENCH="target/release/astrosat-bench.exe"
+          fi
+          "$BENCH" --suite synth --threads 1 --iterations 1 --synth-events 1000 --czti-synth-events 4000 --laxpc-synth-frames 128 --json

@@ -1,7 +1,7 @@
 //! Reproducible CLI/TOML preview generator (`POST /api/cli-preview`) and in-process
 //! asynchronous pipeline job runner (`POST /api/jobs/run`, `GET /api/jobs`, `GET /api/jobs/{id}`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -34,7 +34,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::browse::classify_product;
-use crate::http_util::{resolve_existing_dir, resolve_existing_file, resolve_output_path, ApiError, ApiResult};
+use crate::http_util::{
+    resolve_existing_dir, resolve_existing_file, resolve_output_path, ApiError, ApiResult,
+};
 
 // ---------------------------------------------------------------------------
 // Request / Response Types
@@ -198,10 +200,19 @@ pub struct JobListResponse {
 // Thread-Safe Job Manager
 // ---------------------------------------------------------------------------
 
+pub const MAX_CONCURRENT_JOBS: usize = 4;
+pub const MAX_RETAINED_JOBS: usize = 64;
+
+struct JobStore {
+    jobs: HashMap<String, (Instant, JobRecord)>,
+    order: VecDeque<String>,
+}
+
 pub struct JobManager {
     counter: AtomicU64,
-    jobs: Mutex<HashMap<String, (Instant, JobRecord)>>,
-    order: Mutex<Vec<String>>,
+    store: Mutex<JobStore>,
+    max_concurrent: usize,
+    max_retained: usize,
 }
 
 impl Default for JobManager {
@@ -212,19 +223,28 @@ impl Default for JobManager {
 
 impl JobManager {
     pub fn new() -> Self {
+        Self::with_limits(MAX_CONCURRENT_JOBS, MAX_RETAINED_JOBS)
+    }
+
+    pub fn with_limits(max_concurrent: usize, max_retained: usize) -> Self {
+        let max_concurrent = max_concurrent.max(1);
+        let max_retained = max_retained.max(max_concurrent);
         Self {
             counter: AtomicU64::new(1),
-            jobs: Mutex::new(HashMap::new()),
-            order: Mutex::new(Vec::new()),
+            store: Mutex::new(JobStore {
+                jobs: HashMap::new(),
+                order: VecDeque::new(),
+            }),
+            max_concurrent,
+            max_retained,
         }
     }
 
     pub fn list(&self) -> JobListResponse {
-        let order = self.order.lock().unwrap_or_else(|e| e.into_inner());
-        let map = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
-        let mut jobs = Vec::with_capacity(order.len());
-        for id in order.iter().rev() {
-            if let Some((started, rec)) = map.get(id) {
+        let store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        let mut jobs = Vec::with_capacity(store.order.len());
+        for id in store.order.iter().rev() {
+            if let Some((started, rec)) = store.jobs.get(id) {
                 let mut r = rec.clone();
                 if r.status == "running" {
                     r.elapsed_ms = started.elapsed().as_millis() as u64;
@@ -236,8 +256,8 @@ impl JobManager {
     }
 
     pub fn get(&self, id: &str) -> Option<JobRecord> {
-        let map = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
-        map.get(id).map(|(started, rec)| {
+        let store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        store.jobs.get(id).map(|(started, rec)| {
             let mut r = rec.clone();
             if r.status == "running" {
                 r.elapsed_ms = started.elapsed().as_millis() as u64;
@@ -246,36 +266,51 @@ impl JobManager {
         })
     }
 
-    fn insert(&self, rec: JobRecord) {
-        let id = rec.id.clone();
-        if let Ok(mut map) = self.jobs.lock() {
-            map.insert(id.clone(), (Instant::now(), rec));
+    fn evict_oldest_finished(store: &mut JobStore, max_retained: usize) {
+        while store.order.len() > max_retained {
+            let pos = store.order.iter().position(|id| {
+                store
+                    .jobs
+                    .get(id)
+                    .is_none_or(|(_, rec)| rec.status != "running")
+            });
+            let Some(idx) = pos else {
+                break;
+            };
+            if let Some(evicted_id) = store.order.remove(idx) {
+                store.jobs.remove(&evicted_id);
+            }
         }
-        if let Ok(mut order) = self.order.lock() {
-            order.push(id);
+    }
+
+    fn remove_job(&self, id: &str) {
+        let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        store.jobs.remove(id);
+        if let Some(pos) = store.order.iter().position(|x| x == id) {
+            store.order.remove(pos);
         }
     }
 
     fn mark_succeeded(&self, id: &str, summary: Value, outputs: Vec<JobOutputFile>) {
-        if let Ok(mut map) = self.jobs.lock() {
-            if let Some((started, rec)) = map.get_mut(id) {
-                rec.status = "succeeded".to_string();
-                rec.elapsed_ms = started.elapsed().as_millis() as u64;
-                rec.summary = Some(summary);
-                rec.outputs = outputs;
-                rec.error = None;
-            }
+        let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((started, rec)) = store.jobs.get_mut(id) {
+            rec.status = "succeeded".to_string();
+            rec.elapsed_ms = started.elapsed().as_millis() as u64;
+            rec.summary = Some(summary);
+            rec.outputs = outputs;
+            rec.error = None;
         }
+        Self::evict_oldest_finished(&mut store, self.max_retained);
     }
 
     fn mark_failed(&self, id: &str, err_msg: String) {
-        if let Ok(mut map) = self.jobs.lock() {
-            if let Some((started, rec)) = map.get_mut(id) {
-                rec.status = "failed".to_string();
-                rec.elapsed_ms = started.elapsed().as_millis() as u64;
-                rec.error = Some(err_msg);
-            }
+        let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((started, rec)) = store.jobs.get_mut(id) {
+            rec.status = "failed".to_string();
+            rec.elapsed_ms = started.elapsed().as_millis() as u64;
+            rec.error = Some(err_msg);
         }
+        Self::evict_oldest_finished(&mut store, self.max_retained);
     }
 
     /// Validate request, spawn in-process background job, and return initial `running` record.
@@ -283,6 +318,7 @@ impl JobManager {
         self: &Arc<Self>,
         req: PipelineJobRequest,
         data_dir: PathBuf,
+        allowed_dirs: &[PathBuf],
     ) -> ApiResult<JobRecord> {
         let preview = build_cli_preview(&req)?;
         let pipeline = preview.pipeline.clone();
@@ -296,7 +332,7 @@ impl JobManager {
         }
 
         // Pre-validate required paths synchronously so bad requests fail immediately with 4xx!
-        let prepared = prepare_job(&req, &pipeline, &data_dir)?;
+        let prepared = prepare_job(&req, &pipeline, &data_dir, allowed_dirs)?;
 
         let num = self.counter.fetch_add(1, Ordering::SeqCst);
         let id = format!("job-{num}");
@@ -312,17 +348,39 @@ impl JobManager {
             outputs: Vec::new(),
             error: None,
         };
-        self.insert(initial.clone());
+
+        {
+            let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+            let active = store
+                .jobs
+                .values()
+                .filter(|(_, r)| r.status == "running")
+                .count();
+            if active >= self.max_concurrent {
+                return Err(ApiError::too_many_requests(format!(
+                    "too many concurrent jobs (limit {})",
+                    self.max_concurrent
+                )));
+            }
+            store
+                .jobs
+                .insert(id.clone(), (Instant::now(), initial.clone()));
+            store.order.push_back(id.clone());
+            Self::evict_oldest_finished(&mut store, self.max_retained);
+        }
 
         let mgr = Arc::clone(self);
         let job_id = id.clone();
         let threads = req.threads;
-        std::thread::Builder::new()
+        if let Err(e) = std::thread::Builder::new()
             .name(format!("astrosat-ui-{job_id}"))
             .spawn(move || {
                 let res = catch_unwind(AssertUnwindSafe(|| {
                     if let Some(n_threads) = threads {
-                        match rayon::ThreadPoolBuilder::new().num_threads(n_threads).build() {
+                        match rayon::ThreadPoolBuilder::new()
+                            .num_threads(n_threads)
+                            .build()
+                        {
                             Ok(pool) => pool.install(|| execute_prepared_job(prepared)),
                             Err(e) => Err(anyhow::anyhow!("failed creating rayon pool: {e}")),
                         }
@@ -336,7 +394,12 @@ impl JobManager {
                     Err(_) => mgr.mark_failed(&job_id, "job panicked unexpectedly".to_string()),
                 }
             })
-            .map_err(|e| ApiError::internal(format!("failed spawning worker thread: {e}")))?;
+        {
+            self.remove_job(&id);
+            return Err(ApiError::internal(format!(
+                "failed spawning worker thread: {e}"
+            )));
+        }
 
         Ok(initial)
     }
@@ -512,7 +575,9 @@ fn format_czti_preview(p: &CztiJobParams, threads: Option<usize>) -> ApiResult<(
     }
     if let Some(ra) = p.ra_deg {
         if !ra.is_finite() || !(-360.0..=360.0).contains(&ra) {
-            return Err(ApiError::bad_request("ra_deg must be finite in [-360, 360]"));
+            return Err(ApiError::bad_request(
+                "ra_deg must be finite in [-360, 360]",
+            ));
         }
     }
     if let Some(dec) = p.dec_deg {
@@ -644,7 +709,14 @@ fn format_czti_preview(p: &CztiJobParams, threads: Option<usize>) -> ApiResult<(
         toml.push_str(&format!("output_type = {}\n", toml_quote(canon)));
     }
     if let Some(v) = p.mask_weight {
-        args.push(if v { "--mask-weight" } else { "--no-mask-weight" }.into());
+        args.push(
+            if v {
+                "--mask-weight"
+            } else {
+                "--no-mask-weight"
+            }
+            .into(),
+        );
         toml.push_str(&format!("mask_weight = {v}\n"));
     }
     if let Some(v) = p.gen_resp {
@@ -712,9 +784,8 @@ fn format_laxpc_preview(p: &LaxpcJobParams, threads: Option<usize>) -> ApiResult
             return Err(ApiError::bad_request("units list cannot be empty"));
         }
         for u in us {
-            LaxpcUnit::from_str(u.trim()).map_err(|_| {
-                ApiError::bad_request(format!("invalid LAXPC unit '{u}'"))
-            })?;
+            LaxpcUnit::from_str(u.trim())
+                .map_err(|_| ApiError::bad_request(format!("invalid LAXPC unit '{u}'")))?;
         }
         args.extend(["--units".into(), us.join(",")]);
         let arr = us
@@ -733,7 +804,9 @@ fn format_laxpc_preview(p: &LaxpcJobParams, threads: Option<usize>) -> ApiResult
     }
     if let Some(v) = p.deadtime_sec {
         if !v.is_finite() || v < 0.0 {
-            return Err(ApiError::bad_request("deadtime_sec must be finite and >= 0"));
+            return Err(ApiError::bad_request(
+                "deadtime_sec must be finite and >= 0",
+            ));
         }
         args.extend(["--deadtime".into(), format!("{v}")]);
         toml.push_str(&format!("deadtime_sec = {v}\n"));
@@ -764,11 +837,25 @@ fn format_laxpc_preview(p: &LaxpcJobParams, threads: Option<usize>) -> ApiResult
         toml.push_str(&format!("write_ascii_products = {v}\n"));
     }
     if let Some(v) = p.single_only {
-        args.push(if v { "--single-only" } else { "--no-single-only" }.into());
+        args.push(
+            if v {
+                "--single-only"
+            } else {
+                "--no-single-only"
+            }
+            .into(),
+        );
         toml.push_str(&format!("single_only = {v}\n"));
     }
     if let Some(v) = p.layer1_only {
-        args.push(if v { "--layer1-only" } else { "--no-layer1-only" }.into());
+        args.push(
+            if v {
+                "--layer1-only"
+            } else {
+                "--no-layer1-only"
+            }
+            .into(),
+        );
         toml.push_str(&format!("layer1_only = {v}\n"));
     }
     if let Some(v) = non_empty(&p.anodes) {
@@ -840,7 +927,14 @@ fn format_laxpc_preview(p: &LaxpcJobParams, threads: Option<usize>) -> ApiResult
         toml.push_str(&format!("user_gti_file = {}\n", toml_quote(v)));
     }
     if let Some(v) = p.user_gti_only {
-        args.push(if v { "--user-gti-only" } else { "--no-user-gti-only" }.into());
+        args.push(
+            if v {
+                "--user-gti-only"
+            } else {
+                "--no-user-gti-only"
+            }
+            .into(),
+        );
         toml.push_str(&format!("user_gti_only = {v}\n"));
     }
     if let Some(v) = non_empty(&p.background_model_path) {
@@ -867,7 +961,9 @@ fn format_laxpc_preview(p: &LaxpcJobParams, threads: Option<usize>) -> ApiResult
 fn format_bary_preview(p: &BaryJobParams, threads: Option<usize>) -> ApiResult<(String, String)> {
     if let Some(ra) = p.ra_deg {
         if !ra.is_finite() || !(-360.0..=360.0).contains(&ra) {
-            return Err(ApiError::bad_request("ra_deg must be finite in [-360, 360]"));
+            return Err(ApiError::bad_request(
+                "ra_deg must be finite in [-360, 360]",
+            ));
         }
     }
     if let Some(dec) = p.dec_deg {
@@ -972,14 +1068,24 @@ fn format_czti_addspec_preview(
     }
     args.extend(["czti".into(), "addspec".into()]);
 
-    let pha_items: Vec<&str> = p.pha.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+    let pha_items: Vec<&str> = p
+        .pha
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
     if !pha_items.is_empty() {
         args.push("--pha".into());
         for f in pha_items {
             args.push(sh_quote(f));
         }
     }
-    let rsp_items: Vec<&str> = p.rsp.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+    let rsp_items: Vec<&str> = p
+        .rsp
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
     if !rsp_items.is_empty() {
         args.push("--rsp".into());
         for f in rsp_items {
@@ -1011,16 +1117,12 @@ fn format_laxpc_backshift_preview(
     }
     if let Some(md) = p.mission_day {
         if !md.is_finite() || md < 0.0 {
-            return Err(ApiError::bad_request(
-                "mission_day must be finite and >= 0",
-            ));
+            return Err(ApiError::bad_request("mission_day must be finite and >= 0"));
         }
     }
     if let Some(ch) = p.bkg_peak_ch {
         if !ch.is_finite() || ch <= 0.0 {
-            return Err(ApiError::bad_request(
-                "bkg_peak_ch must be finite and > 0",
-            ));
+            return Err(ApiError::bad_request("bkg_peak_ch must be finite and > 0"));
         }
     }
     let pha_min_eff = p.pha_min.unwrap_or(0);
@@ -1126,6 +1228,7 @@ fn prepare_job(
     req: &PipelineJobRequest,
     pipeline: &str,
     data_dir: &Path,
+    allowed_dirs: &[PathBuf],
 ) -> ApiResult<PreparedJob> {
     match pipeline {
         "czti" => {
@@ -1169,7 +1272,9 @@ fn prepare_job(
             let source_coords = match (p.ra_deg, p.dec_deg) {
                 (Some(ra), Some(dec)) => {
                     if !ra.is_finite() || !(-360.0..=360.0).contains(&ra) {
-                        return Err(ApiError::bad_request("ra_deg must be finite in [-360, 360]"));
+                        return Err(ApiError::bad_request(
+                            "ra_deg must be finite in [-360, 360]",
+                        ));
                     }
                     if !dec.is_finite() || !(-90.0..=90.0).contains(&dec) {
                         return Err(ApiError::bad_request("dec_deg must be finite in [-90, 90]"));
@@ -1239,61 +1344,71 @@ fn prepare_job(
             }
 
             let discovered = if let Some(dir_s) = non_empty(&p.input_dir) {
-                let d = resolve_existing_dir(Some(dir_s), data_dir)?;
+                let d = resolve_existing_dir(Some(dir_s), data_dir, allowed_dirs)?;
                 Some(discover_czti_l1(&d))
             } else {
                 None
             };
             let m0 = if let Some(s) = non_empty(&p.m0) {
-                resolve_existing_file(s, data_dir)?
+                resolve_existing_file(s, data_dir, allowed_dirs)?
             } else if let Some(ref f) = discovered.as_ref().and_then(|d| d.m0.clone()) {
-                f.clone()
+                resolve_existing_file(&f.to_string_lossy(), data_dir, allowed_dirs)?
             } else {
                 return Err(ApiError::bad_request(
                     "missing CZTI modeM0 L1 FITS (set input_dir or m0)",
                 ));
             };
             let ss = if let Some(s) = non_empty(&p.ss) {
-                Some(resolve_existing_file(s, data_dir)?)
+                Some(resolve_existing_file(s, data_dir, allowed_dirs)?)
+            } else if let Some(ref f) = discovered.as_ref().and_then(|d| d.ss.clone()) {
+                Some(resolve_existing_file(
+                    &f.to_string_lossy(),
+                    data_dir,
+                    allowed_dirs,
+                )?)
             } else {
-                discovered.as_ref().and_then(|d| d.ss.clone())
+                None
             };
             let tct = if let Some(s) = non_empty(&p.tct) {
-                resolve_existing_file(s, data_dir)?
+                resolve_existing_file(s, data_dir, allowed_dirs)?
             } else if let Some(ref f) = discovered.as_ref().and_then(|d| d.tct.clone()) {
-                f.clone()
+                resolve_existing_file(&f.to_string_lossy(), data_dir, allowed_dirs)?
             } else {
                 return Err(ApiError::bad_request(
                     "missing CZTI .tct file (set input_dir or tct)",
                 ));
             };
             let mkf = if let Some(s) = non_empty(&p.mkf) {
-                resolve_existing_file(s, data_dir)?
+                resolve_existing_file(s, data_dir, allowed_dirs)?
             } else if let Some(ref f) = discovered.as_ref().and_then(|d| d.mkf.clone()) {
-                f.clone()
+                resolve_existing_file(&f.to_string_lossy(), data_dir, allowed_dirs)?
             } else {
                 return Err(ApiError::bad_request(
                     "missing CZTI .mkf file (set input_dir or mkf)",
                 ));
             };
-            let caldb_s = non_empty(&p.caldb_dir).ok_or_else(|| {
-                ApiError::bad_request("missing CZTI caldb_dir")
-            })?;
-            let caldb = resolve_existing_dir(Some(caldb_s), data_dir)?;
-            let out_s = non_empty(&p.output_dir).ok_or_else(|| {
-                ApiError::bad_request("missing CZTI output_dir")
-            })?;
-            let output_dir = resolve_output_path(out_s, data_dir)?;
+            let caldb_s = non_empty(&p.caldb_dir)
+                .ok_or_else(|| ApiError::bad_request("missing CZTI caldb_dir"))?;
+            let caldb = resolve_existing_dir(Some(caldb_s), data_dir, allowed_dirs)?;
+            let out_s = non_empty(&p.output_dir)
+                .ok_or_else(|| ApiError::bad_request("missing CZTI output_dir"))?;
+            let output_dir = resolve_output_path(out_s, data_dir, allowed_dirs)?;
 
             let mut cfg = CztiPipelineConfig::new(m0, ss, tct, mkf, caldb, output_dir);
             cfg.output_prefix = non_empty(&p.output_prefix).map(str::to_string);
             cfg.mkf_threshold_file = if let Some(s) = non_empty(&p.mkf_threshold_file) {
-                Some(resolve_existing_file(s, data_dir)?)
+                Some(resolve_existing_file(s, data_dir, allowed_dirs)?)
+            } else if let Some(ref f) = discovered.as_ref().and_then(|d| d.mkf_thresholds.clone()) {
+                Some(resolve_existing_file(
+                    &f.to_string_lossy(),
+                    data_dir,
+                    allowed_dirs,
+                )?)
             } else {
-                discovered.as_ref().and_then(|d| d.mkf_thresholds.clone())
+                None
             };
             cfg.user_gti_file = if let Some(s) = non_empty(&p.user_gti_file) {
-                Some(resolve_existing_file(s, data_dir)?)
+                Some(resolve_existing_file(s, data_dir, allowed_dirs)?)
             } else {
                 None
             };
@@ -1357,12 +1472,12 @@ fn prepare_job(
             })?;
             let in_s = non_empty(&p.input_dir)
                 .ok_or_else(|| ApiError::bad_request("missing LAXPC input_dir"))?;
-            let input_dir = resolve_existing_dir(Some(in_s), data_dir)?;
+            let input_dir = resolve_existing_dir(Some(in_s), data_dir, allowed_dirs)?;
             let out_s = non_empty(&p.output_dir)
                 .ok_or_else(|| ApiError::bad_request("missing LAXPC output_dir"))?;
-            let output_dir = resolve_output_path(out_s, data_dir)?;
+            let output_dir = resolve_output_path(out_s, data_dir, allowed_dirs)?;
             let caldb_dir = if let Some(cs) = non_empty(&p.caldb_dir) {
-                Some(resolve_existing_dir(Some(cs), data_dir)?)
+                Some(resolve_existing_dir(Some(cs), data_dir, allowed_dirs)?)
             } else {
                 None
             };
@@ -1373,9 +1488,8 @@ fn prepare_job(
                 }
                 let mut out = Vec::with_capacity(raw_units.len());
                 for u in raw_units {
-                    let parsed = LaxpcUnit::from_str(u.trim()).map_err(|_| {
-                        ApiError::bad_request(format!("invalid LAXPC unit '{u}'"))
-                    })?;
+                    let parsed = LaxpcUnit::from_str(u.trim())
+                        .map_err(|_| ApiError::bad_request(format!("invalid LAXPC unit '{u}'")))?;
                     if !out.contains(&parsed) {
                         out.push(parsed);
                     }
@@ -1391,7 +1505,9 @@ fn prepare_job(
             }
             let deadtime_sec = p.deadtime_sec.unwrap_or(43.0e-6);
             if !deadtime_sec.is_finite() || deadtime_sec < 0.0 {
-                return Err(ApiError::bad_request("deadtime_sec must be finite and >= 0"));
+                return Err(ApiError::bad_request(
+                    "deadtime_sec must be finite and >= 0",
+                ));
             }
             let pha_min = p.pha_min.unwrap_or(0);
             let pha_max = p.pha_max.unwrap_or(1023);
@@ -1455,15 +1571,13 @@ fn prepare_job(
             };
 
             let user_gti_utc = if let Some(s) = non_empty(&p.user_gti_file) {
-                let gti_path = resolve_existing_file(s, data_dir)?;
-                Some(
-                    load_user_gti(&gti_path).map_err(|e| {
-                        ApiError::bad_request(format!(
-                            "failed to load user_gti_file '{}': {e}",
-                            gti_path.display()
-                        ))
-                    })?,
-                )
+                let gti_path = resolve_existing_file(s, data_dir, allowed_dirs)?;
+                Some(load_user_gti(&gti_path).map_err(|e| {
+                    ApiError::bad_request(format!(
+                        "failed to load user_gti_file '{}': {e}",
+                        gti_path.display()
+                    ))
+                })?)
             } else {
                 None
             };
@@ -1474,12 +1588,12 @@ fn prepare_job(
                 ));
             }
             let background_model_path = if let Some(s) = non_empty(&p.background_model_path) {
-                Some(resolve_existing_file(s, data_dir)?)
+                Some(resolve_existing_file(s, data_dir, allowed_dirs)?)
             } else {
                 None
             };
             let background_pha_path = if let Some(s) = non_empty(&p.background_pha_path) {
-                Some(resolve_existing_file(s, data_dir)?)
+                Some(resolve_existing_file(s, data_dir, allowed_dirs)?)
             } else {
                 None
             };
@@ -1537,17 +1651,17 @@ fn prepare_job(
             })?;
             let in_s = non_empty(&p.input)
                 .ok_or_else(|| ApiError::bad_request("missing bary input FITS file"))?;
-            let input = resolve_existing_file(in_s, data_dir)?;
+            let input = resolve_existing_file(in_s, data_dir, allowed_dirs)?;
             let out_s = non_empty(&p.output)
                 .ok_or_else(|| ApiError::bad_request("missing bary output FITS path"))?;
-            let output = resolve_output_path(out_s, data_dir)?;
+            let output = resolve_output_path(out_s, data_dir, allowed_dirs)?;
             let orbit = if let Some(s) = non_empty(&p.orbit) {
-                Some(resolve_existing_file(s, data_dir)?)
+                Some(resolve_existing_file(s, data_dir, allowed_dirs)?)
             } else {
                 None
             };
             let mkf = if let Some(s) = non_empty(&p.mkf) {
-                Some(resolve_existing_file(s, data_dir)?)
+                Some(resolve_existing_file(s, data_dir, allowed_dirs)?)
             } else {
                 None
             };
@@ -1558,7 +1672,9 @@ fn prepare_job(
             }
             if let Some(ra) = p.ra_deg {
                 if !ra.is_finite() || !(-360.0..=360.0).contains(&ra) {
-                    return Err(ApiError::bad_request("ra_deg must be finite in [-360, 360]"));
+                    return Err(ApiError::bad_request(
+                        "ra_deg must be finite in [-360, 360]",
+                    ));
                 }
             }
             if let Some(dec) = p.dec_deg {
@@ -1580,7 +1696,7 @@ fn prepare_job(
                 None => EphemerisKind::Analytical,
                 Some(e) if e.eq_ignore_ascii_case("analytical") => EphemerisKind::Analytical,
                 Some(e) => {
-                    let ep = resolve_existing_file(e, data_dir)?;
+                    let ep = resolve_existing_file(e, data_dir, allowed_dirs)?;
                     EphemerisKind::JplDe(ep)
                 }
             };
@@ -1618,7 +1734,7 @@ fn prepare_job(
                         "czti-addspec pha list contains an empty path",
                     ));
                 }
-                pha_files.push(resolve_existing_file(s, data_dir)?);
+                pha_files.push(resolve_existing_file(s, data_dir, allowed_dirs)?);
             }
 
             let mut rsp_files = Vec::new();
@@ -1638,15 +1754,15 @@ fn prepare_job(
                             "czti-addspec rsp list contains an empty path",
                         ));
                     }
-                    rsp_files.push(resolve_existing_file(s, data_dir)?);
+                    rsp_files.push(resolve_existing_file(s, data_dir, allowed_dirs)?);
                 }
             }
 
             let out_pha_s = non_empty(&p.out_pha)
                 .ok_or_else(|| ApiError::bad_request("missing czti-addspec out_pha path"))?;
-            let out_pha = resolve_output_path(out_pha_s, data_dir)?;
+            let out_pha = resolve_output_path(out_pha_s, data_dir, allowed_dirs)?;
             let out_rsp = if let Some(s) = non_empty(&p.out_rsp) {
-                Some(resolve_output_path(s, data_dir)?)
+                Some(resolve_output_path(s, data_dir, allowed_dirs)?)
             } else {
                 None
             };
@@ -1672,11 +1788,12 @@ fn prepare_job(
             })?;
             let unit_s = non_empty(&p.unit)
                 .ok_or_else(|| ApiError::bad_request("missing laxpc-backshift unit"))?;
-            let unit = LaxpcUnit::from_str(unit_s).map_err(|e| ApiError::bad_request(format!("{e}")))?;
+            let unit =
+                LaxpcUnit::from_str(unit_s).map_err(|e| ApiError::bad_request(format!("{e}")))?;
 
             let caldb_s = non_empty(&p.caldb_dir)
                 .ok_or_else(|| ApiError::bad_request("missing laxpc-backshift caldb_dir"))?;
-            let caldb_dir = resolve_existing_dir(Some(caldb_s), data_dir)?;
+            let caldb_dir = resolve_existing_dir(Some(caldb_s), data_dir, allowed_dirs)?;
 
             let fits_s = non_empty(&p.fits);
             if p.mission_day.is_some() && fits_s.is_some() {
@@ -1691,31 +1808,27 @@ fn prepare_job(
             }
             if let Some(md) = p.mission_day {
                 if !md.is_finite() || md < 0.0 {
-                    return Err(ApiError::bad_request(
-                        "mission_day must be finite and >= 0",
-                    ));
+                    return Err(ApiError::bad_request("mission_day must be finite and >= 0"));
                 }
             }
             let fits = if let Some(fs) = fits_s {
-                Some(resolve_existing_file(fs, data_dir)?)
+                Some(resolve_existing_file(fs, data_dir, allowed_dirs)?)
             } else {
                 None
             };
 
             let bkg_pha = if let Some(s) = non_empty(&p.bkg_pha) {
-                Some(resolve_existing_file(s, data_dir)?)
+                Some(resolve_existing_file(s, data_dir, allowed_dirs)?)
             } else {
                 None
             };
             if let Some(ch) = p.bkg_peak_ch {
                 if !ch.is_finite() || ch <= 0.0 {
-                    return Err(ApiError::bad_request(
-                        "bkg_peak_ch must be finite and > 0",
-                    ));
+                    return Err(ApiError::bad_request("bkg_peak_ch must be finite and > 0"));
                 }
             }
             let output = if let Some(s) = non_empty(&p.output) {
-                Some(resolve_output_path(s, data_dir)?)
+                Some(resolve_output_path(s, data_dir, allowed_dirs)?)
             } else {
                 None
             };
@@ -1875,10 +1988,16 @@ fn execute_prepared_job(job: PreparedJob) -> Result<(Value, Vec<JobOutputFile>)>
                 write_orbit_from_mkf(&tmp_orb, &mkf_tbl, &meta)?;
                 synth_orb = Some(tmp_orb.clone());
                 tmp_orb
-            } else if let Some(sibling) = input.parent().map(|d| d.join("AstroSat.orb")).filter(|p| p.is_file()) {
+            } else if let Some(sibling) = input
+                .parent()
+                .map(|d| d.join("AstroSat.orb"))
+                .filter(|p| p.is_file())
+            {
                 sibling
             } else {
-                bail!("missing orbit file (pass orbit or mkf, or place AstroSat.orb next to input)");
+                bail!(
+                    "missing orbit file (pass orbit or mkf, or place AstroSat.orb next to input)"
+                );
             };
 
             let res = barycenter_fits(&input, &output, &orbit_path, ra, dec, &opts);
@@ -2165,9 +2284,9 @@ fn parse_laxpc_anodes(raw: &str) -> ApiResult<AnodeSelection> {
     let mut list = Vec::new();
     for part in t.split(',') {
         let p = part.trim().trim_start_matches('a');
-        let id: u8 = p.parse().map_err(|_| {
-            ApiError::bad_request(format!("invalid anode ID '{part}' in anodes"))
-        })?;
+        let id: u8 = p
+            .parse()
+            .map_err(|_| ApiError::bad_request(format!("invalid anode ID '{part}' in anodes")))?;
         if !(1..=10).contains(&id) {
             return Err(ApiError::bad_request(format!(
                 "anode ID must be in 1..=10, got {id}"

@@ -2,7 +2,9 @@
 
 use rayon::prelude::*;
 
-use crate::types::{QuadEvents, TempTable, NUM_DET_PER_QUAD, NUM_TEMP_BINS, PI_CHANNELS, PIXELS_PER_QUAD};
+use crate::types::{
+    QuadEvents, TempTable, NUM_DET_PER_QUAD, NUM_TEMP_BINS, PIXELS_PER_QUAD, PI_CHANNELS,
+};
 
 /// CALDB 5-temperature gain/offset calibration table for a single quadrant.
 ///

@@ -5,11 +5,18 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from typing import Dict, List
 
-FITSVERIFY_BIN = "/mnt/d/ISRO/.toolchain/bin/fitsverify"
+DEFAULT_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_DEFAULT_TOOLCHAIN_FV = os.path.join(DEFAULT_REPO_ROOT, ".toolchain", "bin", "fitsverify")
+FITSVERIFY_BIN = (
+    os.environ.get("FITSVERIFY_BIN")
+    or shutil.which("fitsverify")
+    or (_DEFAULT_TOOLCHAIN_FV if os.path.exists(_DEFAULT_TOOLCHAIN_FV) else "fitsverify")
+)
 SUMMARY_RE = re.compile(r"Verification found (\d+) warning\(s\) and (\d+) error\(s\)")
 FITS_EXTS = {
     ".fits", ".fit", ".fts",
@@ -45,9 +52,9 @@ def collect_files(targets: List[str]) -> List[str]:
     return sorted(set(files))
 
 
-def verify_one(path: str) -> Dict[str, object]:
+def verify_one(path: str, fitsverify_bin: str = FITSVERIFY_BIN) -> Dict[str, object]:
     proc = subprocess.run(
-        [FITSVERIFY_BIN, path],
+        [fitsverify_bin, path],
         capture_output=True,
         text=True,
         check=False,
@@ -80,10 +87,12 @@ def main() -> int:
     parser.add_argument("targets", nargs="+", help="FITS files or directories to scan")
     parser.add_argument("--json-out", help="Optional path to write JSON results")
     parser.add_argument("--strict-warnings", action="store_true", help="Fail on warnings too")
+    parser.add_argument("--fitsverify", default=FITSVERIFY_BIN, help="Path to fitsverify binary (default: $FITSVERIFY_BIN or PATH)")
     args = parser.parse_args()
 
-    if not os.path.exists(FITSVERIFY_BIN):
-        print(f"ERROR: fitsverify binary not found at {FITSVERIFY_BIN}", file=sys.stderr)
+    fv_bin = args.fitsverify
+    if not (os.path.exists(fv_bin) or shutil.which(fv_bin)):
+        print(f"ERROR: fitsverify binary not found at {fv_bin} (set FITSVERIFY_BIN or --fitsverify)", file=sys.stderr)
         return 2
 
     files = collect_files(args.targets)
@@ -94,7 +103,7 @@ def main() -> int:
     results = []
     failed = 0
     for f in files:
-        res = verify_one(f)
+        res = verify_one(f, fv_bin)
         if args.strict_warnings and int(res["warnings"]) > 0:
             res["ok"] = False
         results.append(res)

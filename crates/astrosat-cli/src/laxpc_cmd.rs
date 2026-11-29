@@ -8,25 +8,28 @@ use astrosat_core::{GtiInterval, GtiSet};
 use astrosat_fits::{FitsFile, OgipMeta};
 use astrosat_laxpc::background::{
     background_lightcurve_shift_fraction, compute_gain_shift, shift_background_spectrum,
-    BackgroundCatalog, BackgroundModel2D, BackgroundPha, ChannelMap, GainShiftSolution,
-    GainTable, HvJumpTable,
+    BackgroundCatalog, BackgroundPha, ChannelMap, GainShiftSolution, GainTable, HvJumpTable,
 };
 use astrosat_laxpc::bb::BbcSeries;
 use astrosat_laxpc::ea::decode_ea_orbits;
 use astrosat_laxpc::frames::{FrameDiagnostics, FrameMode};
 use astrosat_laxpc::gti::{
-    generate_standard_gti, load_laxpc_tct_files, load_merged_mkf_files, GtiConfig,
+    generate_standard_gti, load_laxpc_tct_files, load_merged_mkf_files,
+    overlapping_bad_mkf_intervals, GtiConfig,
 };
 use astrosat_laxpc::pipeline::{
-    read_and_sort_l1_fits_frames, run_pipeline, write_orbit_from_mkf, MultiUnitPipelineResult,
-    PipelineConfig,
+    extract_lightcurve, extract_spectrum, read_and_sort_l1_fits_frames, run_pipeline,
+    write_orbit_from_mkf, LightcurveConfig, MultiUnitPipelineResult, PipelineConfig,
+    SpectrumConfig,
 };
 use astrosat_laxpc::products::{
-    bin_events_raw, build_calibrated_events, build_lightcurve, build_spectrum,
-    compute_gti_frame_gap_loss, write_ascii_lc, write_ascii_pha, write_format_b_event_fits,
-    write_gti_fits, write_lightcurve_fits, write_spectrum_fits,
+    bin_events_raw, build_calibrated_events, write_format_b_event_fits, write_gti_fits,
+    write_spectrum_fits,
 };
-use astrosat_laxpc::types::{utc_to_mission_day, AnodeSelection, EventFilter, LaxpcUnit};
+use astrosat_laxpc::types::{
+    utc_to_mission_day, AnodeSelection, BackgroundMethod, EventFilter, LaxpcUnit, LaxpcWarning,
+    LaxpcWarningKind,
+};
 use clap::ArgMatches;
 use serde::Serialize;
 
@@ -58,6 +61,7 @@ struct LaxpcGtigenReport {
     frame_gap_loss_sec: f64,
     net_exposure_sec: f64,
     tct_rejected_glitches: usize,
+    warnings: Vec<LaxpcWarning>,
 }
 
 #[derive(Debug, Serialize)]
@@ -65,10 +69,12 @@ struct LaxpcLightcurveReport {
     unit: String,
     output: PathBuf,
     ascii_output: Option<PathBuf>,
+    corr_output: Option<PathBuf>,
     tbin: f64,
     bins: usize,
     mean_rate_cps: f64,
     exposure_sec: f64,
+    warnings: Vec<LaxpcWarning>,
 }
 
 #[derive(Debug, Serialize)]
@@ -79,6 +85,7 @@ struct LaxpcSpectrumReport {
     channels: usize,
     exposure_sec: f64,
     total_corrected_rate_cps: f64,
+    warnings: Vec<LaxpcWarning>,
 }
 
 #[derive(Debug, Serialize)]
@@ -88,6 +95,7 @@ struct LaxpcBackshiftReport {
     gain_shift: GainShiftSolution,
     lcbk_shift_fraction: Option<f64>,
     shifted_spectrum_fits: Option<PathBuf>,
+    warnings: Vec<LaxpcWarning>,
 }
 
 #[derive(Debug, Serialize)]
@@ -114,10 +122,7 @@ pub fn dispatch_laxpc(
             out.emit(&res, |r| {
                 println!(
                     "LAXPC Decode [{}]: {} valid events across {} retained EA frames ({} gaps)",
-                    r.unit,
-                    r.total_valid_events,
-                    r.ea_diagnostics.retained_frames,
-                    r.frame_gaps
+                    r.unit, r.total_valid_events, r.ea_diagnostics.retained_frames, r.frame_gaps
                 );
                 if let Some(ref p) = r.output_evn {
                     println!("  Wrote Format B events: {}", p.display());
@@ -136,6 +141,7 @@ pub fn dispatch_laxpc(
                     r.frame_gap_loss_sec,
                     r.output.display()
                 );
+                print_laxpc_warnings(&r.warnings);
             })?;
         }
         LaxpcCommand::Lightcurve(args) => {
@@ -150,6 +156,10 @@ pub fn dispatch_laxpc(
                     r.exposure_sec,
                     r.output.display()
                 );
+                if let Some(ref p) = r.corr_output {
+                    println!("  Background-subtracted LC: {}", p.display());
+                }
+                print_laxpc_warnings(&r.warnings);
             })?;
         }
         LaxpcCommand::Spectrum(args) => {
@@ -163,6 +173,7 @@ pub fn dispatch_laxpc(
                     r.exposure_sec,
                     r.output.display()
                 );
+                print_laxpc_warnings(&r.warnings);
             })?;
         }
         LaxpcCommand::Backshift(args) => {
@@ -182,6 +193,7 @@ pub fn dispatch_laxpc(
                 if let Some(ref p) = r.shifted_spectrum_fits {
                     println!("  Wrote shifted background spectrum: {}", p.display());
                 }
+                print_laxpc_warnings(&r.warnings);
             })?;
         }
         LaxpcCommand::Orbit(args) => {
@@ -226,22 +238,33 @@ fn run_laxpc_full(
         false,
     );
     let anodes = if let Some(ref a) = args.anodes {
-        parse_anodes(a)?
+        AnodeSelection::from_str(a).map_err(|e| anyhow::anyhow!("{e}"))?
     } else if crate::cli::is_cli_arg(matches, "layer1_only") {
         AnodeSelection::Layer1
     } else if crate::cli::is_cli_arg(matches, "no_layer1_only") {
         AnodeSelection::AllMain
     } else if let Some(ref a) = fc.anodes {
-        parse_anodes(a)?
+        AnodeSelection::from_str(a).map_err(|e| anyhow::anyhow!("{e}"))?
     } else if layer1_only {
         AnodeSelection::Layer1
     } else {
         AnodeSelection::AllMain
     };
 
-    let energy_range_kev = if let Some(er) = args.energy_range.as_deref().or(fc.energy_range.as_deref()) {
+    let energy_range_kev = if let Some(er) =
+        args.energy_range.as_deref().or(fc.energy_range.as_deref())
+    {
         let range = parse_energy_range(er)?;
-        validate_channel_maps(caldb_dir.as_deref(), &units)?;
+        match caldb_dir.as_deref() {
+            None => bail!(
+                "--energy-range requires --caldb <dir> containing channel map files (lxp{{10,20,30}}*.channel)"
+            ),
+            Some(dir) if !dir.is_dir() => bail!(
+                "--caldb directory does not exist: {}",
+                dir.display()
+            ),
+            Some(_) => {}
+        }
         Some(range)
     } else {
         None
@@ -267,7 +290,11 @@ fn run_laxpc_full(
 
     let gti_defaults = GtiConfig::default();
     let gti_config = GtiConfig {
-        min_elv_deg: args.elv_min.or(fc.min_elv_deg).unwrap_or(gti_defaults.min_elv_deg),
+        min_elv_deg: args
+            .elv_min
+            .or(fc.min_elv_deg)
+            .unwrap_or(gti_defaults.min_elv_deg),
+        earth_occultation: args.earth_occultation,
         saa_entry_lon_deg: args
             .saa_entry_lon
             .or(fc.saa_entry_lon_deg)
@@ -286,6 +313,18 @@ fn run_laxpc_full(
             .unwrap_or(gti_defaults.min_duration_sec),
         ..gti_defaults
     };
+
+    let background_method = args
+        .bkg_method
+        .as_deref()
+        .map(parse_background_method)
+        .transpose()?
+        .unwrap_or(BackgroundMethod::Standard2D);
+    let format_a_extname = args
+        .events_extname
+        .as_deref()
+        .map(parse_events_extname)
+        .transpose()?;
 
     let user_gti_utc = args
         .user_gti
@@ -306,7 +345,10 @@ fn run_laxpc_full(
         units,
         caldb_dir,
         tbin: args.tbin.or(fc.tbin).unwrap_or(defaults.tbin),
-        deadtime_sec: args.deadtime.or(fc.deadtime_sec).unwrap_or(defaults.deadtime_sec),
+        deadtime_sec: args
+            .deadtime
+            .or(fc.deadtime_sec)
+            .unwrap_or(defaults.deadtime_sec),
         spectrum_channels: args.channels.or(fc.spectrum_channels),
         write_format_a_combined: resolve_flag(
             matches,
@@ -322,13 +364,7 @@ fn run_laxpc_full(
             fc.write_format_b_events,
             true,
         ),
-        write_orbit_file: resolve_flag(
-            matches,
-            "orbit",
-            "no_orbit",
-            fc.write_orbit_file,
-            true,
-        ),
+        write_orbit_file: resolve_flag(matches, "orbit", "no_orbit", fc.write_orbit_file, true),
         write_ascii_products: resolve_flag(
             matches,
             "ascii",
@@ -355,6 +391,8 @@ fn run_laxpc_full(
             .clone()
             .or_else(|| fc.background_pha_path.clone()),
         background_peak_ch: args.bkg_peak_ch.or(fc.background_peak_ch),
+        background_method,
+        format_a_extname,
         ..defaults
     };
 
@@ -491,12 +529,23 @@ fn run_laxpc_gtigen(args: &LaxpcGtigenArgs) -> Result<LaxpcGtigenReport> {
     let tct = load_laxpc_tct_files(&args.tct)?;
     let mkf = load_merged_mkf_files(&args.mkf)?;
     let stream = decode_ea_orbits(&ea_batches, unit);
-    let filter = EventFilter::default();
+    let anodes = if let Some(ref a) = args.anodes {
+        AnodeSelection::from_str(a).map_err(|e| anyhow::anyhow!("{e}"))?
+    } else if args.layer1_only {
+        AnodeSelection::Layer1
+    } else {
+        AnodeSelection::AllMain
+    };
+    let filter = EventFilter {
+        anodes,
+        ..Default::default()
+    };
     let raw_bins = bin_events_raw(&stream.events, 1.0, &filter)?;
     let user_gti = args.user_gti.as_deref().map(load_user_gti).transpose()?;
 
     let gti_cfg = GtiConfig {
         min_elv_deg: args.elv_min,
+        earth_occultation: args.earth_occultation,
         ..Default::default()
     };
 
@@ -510,6 +559,35 @@ fn run_laxpc_gtigen(args: &LaxpcGtigenArgs) -> Result<LaxpcGtigenReport> {
         &gti_cfg,
         user_gti.as_ref(),
     )?;
+
+    let tstart_utc = res
+        .gti_utc
+        .tstart()
+        .unwrap_or_else(|| tct.interpolate(stream.t_ins_min));
+    let tstop_utc = res
+        .gti_utc
+        .tstop()
+        .unwrap_or_else(|| tct.interpolate(stream.t_ins_max));
+    let mut warnings = Vec::new();
+    if res.max_ang_offset_deg > 0.15 {
+        warnings.push(LaxpcWarning {
+            kind: LaxpcWarningKind::HighAngularOffset,
+            unit: Some(unit),
+            message: format!(
+                "Maximum pointing angular offset {:.3} deg (> 0.15 deg) at UTC {:.1} s",
+                res.max_ang_offset_deg, res.max_ang_offset_time_utc
+            ),
+        });
+    }
+    for (lo, hi) in overlapping_bad_mkf_intervals(tstart_utc, tstop_utc) {
+        warnings.push(LaxpcWarning {
+            kind: LaxpcWarningKind::BadMkfInterval,
+            unit: Some(unit),
+            message: format!(
+                "Observation UTC range ({tstart_utc:.1}, {tstop_utc:.1}) overlaps known bad-MKF interval ({lo:.0}, {hi:.0}) s"
+            ),
+        });
+    }
 
     let gti_pairs: Vec<(f64, f64)> = res
         .gti_utc
@@ -535,321 +613,183 @@ fn run_laxpc_gtigen(args: &LaxpcGtigenArgs) -> Result<LaxpcGtigenReport> {
         frame_gap_loss_sec: res.frame_gap_loss_sec,
         net_exposure_sec: res.net_exposure_sec,
         tct_rejected_glitches: res.tct_rejected_glitches,
+        warnings,
     })
 }
 
 fn run_laxpc_lightcurve(args: &LaxpcLightcurveArgs) -> Result<LaxpcLightcurveReport> {
     let unit = resolve_laxpc_unit(args.unit.as_deref(), &args.ea)?;
-    let mut ea_batches = Vec::with_capacity(args.ea.len());
-    for p in &args.ea {
-        let (frames, _) = read_and_sort_l1_fits_frames(p, unit, FrameMode::Ea)?;
-        ea_batches.push(frames);
-    }
-    let bbc = if !args.bb.is_empty() {
-        let mut bb_batches = Vec::with_capacity(args.bb.len());
-        for p in &args.bb {
-            let (frames, _) = read_and_sort_l1_fits_frames(p, unit, FrameMode::Bb)?;
-            bb_batches.push(frames);
-        }
-        Some(BbcSeries::from_ordered_orbits(&bb_batches))
+    let anodes = if let Some(ref a) = args.anodes {
+        AnodeSelection::from_str(a).map_err(|e| anyhow::anyhow!("{e}"))?
+    } else if args.layer1_only {
+        AnodeSelection::Layer1
     } else {
-        None
+        AnodeSelection::AllMain
     };
+    let pha_min = args.pha_min.unwrap_or(0);
+    let pha_max = args.pha_max.unwrap_or(1023);
+    validate_pha_range(pha_min, pha_max)?;
 
-    let tct = load_laxpc_tct_files(&args.tct)?;
-    let mkf = load_merged_mkf_files(&args.mkf)?;
-    let stream = decode_ea_orbits(&ea_batches, unit);
-
-    let mut filter = EventFilter {
-        single_only: args.single_only,
-        anodes: if args.layer1_only {
-            AnodeSelection::Layer1
-        } else {
-            AnodeSelection::AllMain
-        },
-        pha_min: args.pha_min.unwrap_or(0),
-        pha_max: args.pha_max.unwrap_or(1023),
-        ..Default::default()
-    };
-    validate_pha_range(filter.pha_min, filter.pha_max)?;
-
-    if let Some(ref er) = args.energy_range {
-        let (elo, ehi) = parse_energy_range(er)?;
-        validate_channel_maps(args.caldb.as_deref(), &[unit])?;
-        let cmap_path = args
-            .caldb
-            .as_ref()
-            .unwrap()
-            .join(format!("{}0.channel", unit.prefix()));
-        let cmap = ChannelMap::from_file(&cmap_path)?;
-        let (p_lo, p_hi) = cmap.energy_to_pha_1024(elo, ehi);
-        filter.pha_min = p_lo;
-        filter.pha_max = p_hi;
-        filter.energy_range_kev = Some((elo, ehi));
-    } else if let Some(ref caldb_dir) = args.caldb {
+    let energy_range_kev = args
+        .energy_range
+        .as_deref()
+        .map(parse_energy_range)
+        .transpose()?;
+    if energy_range_kev.is_some() && args.caldb.is_none() {
+        bail!(
+            "--energy-range requires --caldb <dir> containing channel map files (lxp{{10,20,30}}*.channel)"
+        );
+    }
+    if let Some(ref caldb_dir) = args.caldb {
         if !caldb_dir.exists() {
             bail!("--caldb directory does not exist: {}", caldb_dir.display());
         }
     }
 
-    let gti_tbin = if args.tbin < 0.2 { 1.0 } else { args.tbin };
-    let gti_raw = bin_events_raw(&stream.events, gti_tbin, &filter)?;
-    let user_gti = args.gti.as_deref().map(load_user_gti).transpose()?;
-    let (gti_ins, gti_utc, net_exposure_sec) = if let Some(ugti) = user_gti {
-        let gti_ins = GtiSet::new(
-            ugti.intervals()
-                .iter()
-                .map(|iv| {
-                    GtiInterval::new(
-                        astrosat_laxpc::gti::utc_to_ins(&tct, iv.start),
-                        astrosat_laxpc::gti::utc_to_ins(&tct, iv.stop),
-                    )
-                })
-                .collect(),
-        );
-        let ins_pairs: Vec<(f64, f64)> = gti_ins.intervals().iter().map(|iv| (iv.start, iv.stop)).collect();
-        let gap_loss = compute_gti_frame_gap_loss(&ins_pairs, &stream.frame_gaps);
-        let net_exp = (gti_ins.exposure() - gap_loss).max(0.0);
-        (gti_ins, ugti, net_exp)
-    } else {
-        let gcfg = GtiConfig {
+    let background_method = args
+        .bkg_method
+        .as_deref()
+        .map(parse_background_method)
+        .transpose()?
+        .unwrap_or(BackgroundMethod::Standard2D);
+    let user_gti_utc = args.gti.as_deref().map(load_user_gti).transpose()?;
+
+    let cfg = LightcurveConfig {
+        unit: Some(unit),
+        ea_paths: args.ea.clone(),
+        bb_paths: args.bb.clone(),
+        mkf_paths: args.mkf.clone(),
+        tct_paths: args.tct.clone(),
+        output_path: args.output.clone(),
+        ascii_path: args.ascii.clone(),
+        corr_output_path: args.corr_output.clone(),
+        tbin: args.tbin,
+        deadtime_sec: args.deadtime,
+        filter: EventFilter {
+            single_only: args.single_only,
+            anodes,
+            pha_min,
+            pha_max,
+            energy_range_kev,
+        },
+        gti_config: GtiConfig {
+            earth_occultation: args.earth_occultation,
             deadtime_sec: args.deadtime,
             ..Default::default()
-        };
-        let gr = generate_standard_gti(
-            unit,
-            &gti_raw,
-            &tct,
-            &mkf,
-            bbc.as_ref(),
-            &stream.frame_gaps,
-            &gcfg,
-            None,
-        )?;
-        (gr.gti_ins, gr.gti_utc, gr.net_exposure_sec)
+        },
+        user_gti_utc: user_gti_utc.clone(),
+        caldb_dir: args.caldb.clone(),
+        background_model_path: args.bkg_model.clone(),
+        background_method,
     };
 
-    let gti_ins_pairs: Vec<(f64, f64)> = gti_ins.intervals().iter().map(|iv| (iv.start, iv.stop)).collect();
-    let gti_utc_pairs: Vec<(f64, f64)> = gti_utc.intervals().iter().map(|iv| (iv.start, iv.stop)).collect();
-
-    let lc_raw = if (args.tbin - gti_tbin).abs() < 1e-12 {
-        gti_raw
-    } else {
-        bin_events_raw(&stream.events, args.tbin, &filter)?
-    };
-
-    let bkg_model = args
-        .bkg_model
-        .as_deref()
-        .map(BackgroundModel2D::from_file)
-        .transpose()?;
-    let bkg_per_bin: Option<Vec<f64>> = bkg_model.as_ref().map(|m| {
-        let mkf_t = mkf.times();
-        let lon_col = mkf.column_any(&["EARTHLON", "SAT_LON", "LONGITUDE", "LON"]);
-        let lat_col = mkf.column_any(&["EARTHLAT", "SAT_LAT", "LATITUDE", "LAT"]);
-        (0..lc_raw.all_main_counts.len())
-            .map(|i| {
-                let tc = lc_raw.t0_ins + (i as f64 + 0.5) * lc_raw.tbin;
-                let xb = tct.interpolate(tc);
-                let lon = lon_col
-                    .map(|c| interp_lon_deg(mkf_t, c, xb))
-                    .unwrap_or(100.0);
-                let lat = lat_col
-                    .map(|c| interp_linear(mkf_t, c, xb))
-                    .unwrap_or(0.0);
-                m.evaluate(lon, lat, xb)
-            })
-            .collect()
-    });
-
-    let lc = build_lightcurve(
-        &lc_raw,
-        &gti_ins_pairs,
-        &stream.frame_gaps,
-        unit,
-        args.deadtime,
-        |ti| tct.interpolate(ti),
-        bkg_per_bin.as_deref(),
-    );
-
-    let mut meta = read_mkf_meta(&args.mkf, unit);
-    meta.tstart = gti_utc.tstart().unwrap_or(0.0);
-    meta.tstop = gti_utc.tstop().unwrap_or(0.0);
-    meta.exposure = net_exposure_sec;
-
-    ensure_parent_dir(&args.output)?;
-    write_lightcurve_fits(
-        &args.output,
-        &lc,
-        &lc.rate_cps,
-        &lc.error_cps,
-        &gti_utc_pairs,
-        &filter,
-        args.deadtime,
-        false,
-        &meta,
-    )?;
-    if let Some(ref asc) = args.ascii {
-        ensure_parent_dir(asc)?;
-        write_ascii_lc(asc, &lc)?;
+    let mut res = extract_lightcurve(&cfg).map_err(|e| anyhow::anyhow!("{e}"))?;
+    if let Some(ref ug) = user_gti_utc {
+        if let (Some(ts), Some(te)) = (ug.tstart(), ug.tstop()) {
+            for (lo, hi) in overlapping_bad_mkf_intervals(ts, te) {
+                res.warnings.push(LaxpcWarning {
+                    kind: LaxpcWarningKind::BadMkfInterval,
+                    unit: Some(unit),
+                    message: format!(
+                        "Observation UTC range ({ts:.1}, {te:.1}) overlaps known bad-MKF interval ({lo:.0}, {hi:.0}) s"
+                    ),
+                });
+            }
+        }
     }
 
     Ok(LaxpcLightcurveReport {
-        unit: unit.detnam().to_string(),
-        output: args.output.clone(),
-        ascii_output: args.ascii.clone(),
-        tbin: lc.tbin,
-        bins: lc.time_utc.len(),
-        mean_rate_cps: lc.mean_rate_cps,
-        exposure_sec: meta.exposure,
+        unit: res.unit.detnam().to_string(),
+        output: res.output_path,
+        ascii_output: res.ascii_path,
+        corr_output: res.corr_output_path,
+        tbin: res.lightcurve.tbin,
+        bins: res.lightcurve.time_utc.len(),
+        mean_rate_cps: res.lightcurve.mean_rate_cps,
+        exposure_sec: res.exposure_sec,
+        warnings: res.warnings,
     })
 }
 
 fn run_laxpc_spectrum(args: &LaxpcSpectrumArgs) -> Result<LaxpcSpectrumReport> {
     let unit = resolve_laxpc_unit(args.unit.as_deref(), &args.ea)?;
-    let mut ea_batches = Vec::with_capacity(args.ea.len());
-    for p in &args.ea {
-        let (frames, _) = read_and_sort_l1_fits_frames(p, unit, FrameMode::Ea)?;
-        ea_batches.push(frames);
-    }
-    let bbc = if !args.bb.is_empty() {
-        let mut bb_batches = Vec::with_capacity(args.bb.len());
-        for p in &args.bb {
-            let (frames, _) = read_and_sort_l1_fits_frames(p, unit, FrameMode::Bb)?;
-            bb_batches.push(frames);
-        }
-        Some(BbcSeries::from_ordered_orbits(&bb_batches))
+    let anodes = if let Some(ref a) = args.anodes {
+        AnodeSelection::from_str(a).map_err(|e| anyhow::anyhow!("{e}"))?
+    } else if args.layer1_only {
+        AnodeSelection::Layer1
     } else {
-        None
+        AnodeSelection::AllMain
     };
+    let pha_min = args.pha_min.unwrap_or(0);
+    let pha_max = args.pha_max.unwrap_or(1023);
+    validate_pha_range(pha_min, pha_max)?;
 
-    let tct = load_laxpc_tct_files(&args.tct)?;
-    let mkf = load_merged_mkf_files(&args.mkf)?;
-    let stream = decode_ea_orbits(&ea_batches, unit);
-
-    let mut filter = EventFilter {
-        single_only: args.single_only,
-        anodes: if args.layer1_only {
-            AnodeSelection::Layer1
-        } else {
-            AnodeSelection::AllMain
-        },
-        pha_min: args.pha_min.unwrap_or(0),
-        pha_max: args.pha_max.unwrap_or(1023),
-        ..Default::default()
-    };
-    validate_pha_range(filter.pha_min, filter.pha_max)?;
-
-    if let Some(ref er) = args.energy_range {
-        let (elo, ehi) = parse_energy_range(er)?;
-        validate_channel_maps(args.caldb.as_deref(), &[unit])?;
-        let cmap_path = args
-            .caldb
-            .as_ref()
-            .unwrap()
-            .join(format!("{}0.channel", unit.prefix()));
-        let cmap = ChannelMap::from_file(&cmap_path)?;
-        let (p_lo, p_hi) = cmap.energy_to_pha_1024(elo, ehi);
-        filter.pha_min = p_lo;
-        filter.pha_max = p_hi;
-        filter.energy_range_kev = Some((elo, ehi));
-    } else if let Some(ref caldb_dir) = args.caldb {
+    let energy_range_kev = args
+        .energy_range
+        .as_deref()
+        .map(parse_energy_range)
+        .transpose()?;
+    if energy_range_kev.is_some() && args.caldb.is_none() {
+        bail!(
+            "--energy-range requires --caldb <dir> containing channel map files (lxp{{10,20,30}}*.channel)"
+        );
+    }
+    if let Some(ref caldb_dir) = args.caldb {
         if !caldb_dir.exists() {
             bail!("--caldb directory does not exist: {}", caldb_dir.display());
         }
     }
 
-    let user_gti = args.gti.as_deref().map(load_user_gti).transpose()?;
-    let (gti_ins, gti_utc) = if let Some(ugti) = user_gti {
-        let ins = GtiSet::new(
-            ugti.intervals()
-                .iter()
-                .map(|iv| {
-                    GtiInterval::new(
-                        astrosat_laxpc::gti::utc_to_ins(&tct, iv.start),
-                        astrosat_laxpc::gti::utc_to_ins(&tct, iv.stop),
-                    )
-                })
-                .collect(),
-        );
-        (ins, ugti)
-    } else {
-        let gti_raw = bin_events_raw(&stream.events, 1.0, &filter)?;
-        let gcfg = GtiConfig {
+    let user_gti_utc = args.gti.as_deref().map(load_user_gti).transpose()?;
+    let cfg = SpectrumConfig {
+        unit: Some(unit),
+        ea_paths: args.ea.clone(),
+        bb_paths: args.bb.clone(),
+        mkf_paths: args.mkf.clone(),
+        tct_paths: args.tct.clone(),
+        output_path: args.output.clone(),
+        ascii_path: args.ascii.clone(),
+        channels: args.channels,
+        deadtime_sec: args.deadtime,
+        filter: EventFilter {
+            single_only: args.single_only,
+            anodes,
+            pha_min,
+            pha_max,
+            energy_range_kev,
+        },
+        gti_config: GtiConfig {
+            earth_occultation: args.earth_occultation,
             deadtime_sec: args.deadtime,
             ..Default::default()
-        };
-        let gr = generate_standard_gti(
-            unit,
-            &gti_raw,
-            &tct,
-            &mkf,
-            bbc.as_ref(),
-            &stream.frame_gaps,
-            &gcfg,
-            None,
-        )?;
-        (gr.gti_ins, gr.gti_utc)
+        },
+        user_gti_utc: user_gti_utc.clone(),
+        caldb_dir: args.caldb.clone(),
     };
 
-    let gti_ins_pairs: Vec<(f64, f64)> = gti_ins.intervals().iter().map(|iv| (iv.start, iv.stop)).collect();
-    let nch = args.channels.unwrap_or_else(|| unit.default_spectrum_channels());
-    let mut spec = build_spectrum(
-        &stream.events,
-        &gti_ins_pairs,
-        &stream.frame_gaps,
-        unit,
-        &filter,
-        nch,
-        args.deadtime,
-    )?;
-
-    if filter.pha_min > 0 || filter.pha_max < 1023 {
-        let ncf = (1024 / nch).max(1);
-        let ch_lo = (filter.pha_min as usize) / ncf;
-        let ch_hi = (filter.pha_max as usize) / ncf;
-        for ch in 0..nch {
-            if ch < ch_lo || ch > ch_hi {
-                spec.selected_rate[ch] = 0.0;
-                spec.selected_stat_err[ch] = 0.0;
-                spec.anode_rates[ch] = [0.0; 11];
+    let mut res = extract_spectrum(&cfg).map_err(|e| anyhow::anyhow!("{e}"))?;
+    if let Some(ref ug) = user_gti_utc {
+        if let (Some(ts), Some(te)) = (ug.tstart(), ug.tstop()) {
+            for (lo, hi) in overlapping_bad_mkf_intervals(ts, te) {
+                res.warnings.push(LaxpcWarning {
+                    kind: LaxpcWarningKind::BadMkfInterval,
+                    unit: Some(unit),
+                    message: format!(
+                        "Observation UTC range ({ts:.1}, {te:.1}) overlaps known bad-MKF interval ({lo:.0}, {hi:.0}) s"
+                    ),
+                });
             }
         }
-        spec.total_corrected_rate_cps = spec.selected_rate.iter().sum();
-    }
-
-    let mut meta = read_mkf_meta(&args.mkf, unit);
-    meta.tstart = gti_utc.tstart().unwrap_or(0.0);
-    meta.tstop = gti_utc.tstop().unwrap_or(0.0);
-    meta.exposure = spec.exposure_sec;
-
-    ensure_parent_dir(&args.output)?;
-    write_spectrum_fits(
-        &args.output,
-        unit,
-        &spec.selected_rate,
-        &spec.selected_stat_err,
-        spec.exposure_sec,
-        args.deadtime,
-        &filter,
-        "NONE",
-        "NONE",
-        &meta,
-    )?;
-
-    if let Some(ref asc) = args.ascii {
-        ensure_parent_dir(asc)?;
-        let mday = utc_to_mission_day(0.5 * (meta.tstart + meta.tstop)).round() as i32;
-        write_ascii_pha(asc, &spec, mday, filter.single_only)?;
     }
 
     Ok(LaxpcSpectrumReport {
-        unit: unit.detnam().to_string(),
-        output: args.output.clone(),
-        ascii_output: args.ascii.clone(),
-        channels: nch,
-        exposure_sec: spec.exposure_sec,
-        total_corrected_rate_cps: spec.total_corrected_rate_cps,
+        unit: res.unit.detnam().to_string(),
+        output: res.output_path,
+        ascii_output: res.ascii_path,
+        channels: res.spectrum.num_channels,
+        exposure_sec: res.exposure_sec,
+        total_corrected_rate_cps: res.spectrum.total_corrected_rate_cps,
+        warnings: res.warnings,
     })
 }
 
@@ -865,6 +805,7 @@ fn run_laxpc_backshift(args: &LaxpcBackshiftArgs) -> Result<LaxpcBackshiftReport
         .map(|p| HvJumpTable::from_file(&p))
         .transpose()?;
 
+    let mut fits_window_utc: Option<(f64, f64)> = None;
     let mission_day = if let Some(md) = args.mission_day {
         md
     } else if let Some(ref fp) = args.fits {
@@ -875,6 +816,13 @@ fn run_laxpc_backshift(args: &LaxpcBackshiftArgs) -> Result<LaxpcBackshiftReport
             .and_then(|h| h.header().get_f64("TSTART"))
             .or_else(|| fits.hdu(0).ok().and_then(|h| h.header().get_f64("TSTART")))
             .context("could not find TSTART in FITS file; pass --mission-day")?;
+        let te = fits
+            .hdu(1)
+            .ok()
+            .and_then(|h| h.header().get_f64("TSTOP"))
+            .or_else(|| fits.hdu(0).ok().and_then(|h| h.header().get_f64("TSTOP")))
+            .unwrap_or(ts);
+        fits_window_utc = Some((ts, te));
         utc_to_mission_day(ts).max(0.0)
     } else {
         bail!("provide either --mission-day <days> or --fits <l2_fits>");
@@ -885,7 +833,10 @@ fn run_laxpc_backshift(args: &LaxpcBackshiftArgs) -> Result<LaxpcBackshiftReport
         .as_deref()
         .map(BackgroundPha::from_file)
         .transpose()?;
-    let bkg_day = bkg_pha.as_ref().map(|b| b.mission_day).unwrap_or(mission_day);
+    let bkg_day = bkg_pha
+        .as_ref()
+        .map(|b| b.mission_day)
+        .unwrap_or(mission_day);
     let bkg_peak_ch = args.bkg_peak_ch.or_else(|| {
         if bkg_pha.is_some() {
             let cat = BackgroundCatalog::load_or_builtin(&[
@@ -909,11 +860,47 @@ fn run_laxpc_backshift(args: &LaxpcBackshiftArgs) -> Result<LaxpcBackshiftReport
         args.single_only,
     )?;
 
+    let mut warnings = Vec::new();
+    if !gain_shift.crossed_hv_jumps.is_empty() {
+        warnings.push(LaxpcWarning {
+            kind: LaxpcWarningKind::CrossedHvJumps,
+            unit: Some(unit),
+            message: format!(
+                "HV adjustment(s) at day(s) {:?} crossed between background (day {:.1}) and source (day {:.1}) for {unit}",
+                gain_shift.crossed_hv_jumps, gain_shift.background_day, gain_shift.source_day
+            ),
+        });
+    }
+    if let Some(offset) = gain_shift.lxp20_gain_offset_kev {
+        warnings.push(LaxpcWarning {
+            kind: LaxpcWarningKind::Lxp20GainOffset,
+            unit: Some(unit),
+            message: format!(
+                "LAXPC20 recommended XSPEC gain offset = {offset:.4} keV (mission day {:.1})",
+                gain_shift.source_day
+            ),
+        });
+    }
+    let (utc_t0, utc_t1) = fits_window_utc.unwrap_or_else(|| {
+        let t0 = (mission_day + 2096.0) * 86_400.0;
+        let span = bkg_pha.as_ref().map(|b| b.exposure.max(0.0)).unwrap_or(0.0);
+        (t0, t0 + span)
+    });
+    for (lo, hi) in overlapping_bad_mkf_intervals(utc_t0, utc_t1) {
+        warnings.push(LaxpcWarning {
+            kind: LaxpcWarningKind::BadMkfInterval,
+            unit: Some(unit),
+            message: format!(
+                "Observation UTC range ({utc_t0:.1}, {utc_t1:.1}) overlaps known bad-MKF interval ({lo:.0}, {hi:.0}) s"
+            ),
+        });
+    }
+
     let mut shifted_spectrum_fits = None;
     let mut lcbk_shift_fraction = None;
     if let Some(pha) = &bkg_pha {
-        let cmap = ChannelMap::from_caldb_for_day(&args.caldb, unit, mission_day)
-            .with_context(|| {
+        let cmap =
+            ChannelMap::from_caldb_for_day(&args.caldb, unit, mission_day).with_context(|| {
                 format!(
                     "failed to load channel map for {} (day {:.1}) from {}",
                     unit.detnam(),
@@ -998,6 +985,7 @@ fn run_laxpc_backshift(args: &LaxpcBackshiftArgs) -> Result<LaxpcBackshiftReport
         gain_shift,
         lcbk_shift_fraction,
         shifted_spectrum_fits,
+        warnings,
     })
 }
 
@@ -1038,34 +1026,31 @@ fn parse_units(raw: &[String]) -> Result<Vec<LaxpcUnit>> {
     Ok(out)
 }
 
-fn parse_anodes(raw: &str) -> Result<AnodeSelection> {
+fn parse_background_method(raw: &str) -> Result<BackgroundMethod> {
     let t = raw.trim().to_ascii_lowercase();
-    if t == "all" || t == "a1-a7" {
-        return Ok(AnodeSelection::AllMain);
-    }
-    if t == "layer1" || t == "l1" {
-        return Ok(AnodeSelection::Layer1);
-    }
-    if t == "layer2" || t == "l2" {
-        return Ok(AnodeSelection::Layer2);
-    }
-    let mut list = Vec::new();
-    for part in t.split(',') {
-        let p = part.trim().trim_start_matches('a');
-        let id: u8 = p
-            .parse()
-            .with_context(|| format!("invalid anode ID '{part}' in --anodes"))?;
-        if !(1..=10).contains(&id) {
-            bail!("anode ID must be in 1..=10, got {id}");
+    match t.as_str() {
+        "0" | "standard" | "standard2d" => Ok(BackgroundMethod::Standard2D),
+        "-2" | "layer1" | "layer1-low-energy" | "layer1lowenergy2d" | "l1" => {
+            Ok(BackgroundMethod::Layer1LowEnergy2D)
         }
-        if !list.contains(&id) {
-            list.push(id);
-        }
+        _ => bail!("invalid --bkg-method/--nul '{raw}' (expected '0'/'standard' or '-2'/'layer1')"),
     }
-    if list.len() == 1 {
-        Ok(AnodeSelection::SingleAnode(list[0]))
-    } else {
-        Ok(AnodeSelection::Custom(list))
+}
+
+fn parse_events_extname(raw: &str) -> Result<String> {
+    let up = raw.trim().to_ascii_uppercase();
+    match up.as_str() {
+        "LAXPC_EVENTS" | "EVENTS" => Ok(up),
+        _ => bail!("invalid --events-extname '{raw}' (expected 'LAXPC_EVENTS' or 'EVENTS')"),
+    }
+}
+
+fn print_laxpc_warnings(warnings: &[LaxpcWarning]) {
+    for w in warnings {
+        match w.unit {
+            Some(u) => println!("  WARNING [{} {:?}]: {}", u.detnam(), w.kind, w.message),
+            None => println!("  WARNING [{:?}]: {}", w.kind, w.message),
+        }
     }
 }
 
@@ -1104,8 +1089,12 @@ fn load_user_gti(path: &Path) -> Result<GtiSet> {
         if cols.len() < 2 {
             bail!("GTI line {}: expected 'START STOP', got '{}'", idx + 1, t);
         }
-        let a: f64 = cols[0].parse().with_context(|| format!("GTI line {} start", idx + 1))?;
-        let b: f64 = cols[1].parse().with_context(|| format!("GTI line {} stop", idx + 1))?;
+        let a: f64 = cols[0]
+            .parse()
+            .with_context(|| format!("GTI line {} start", idx + 1))?;
+        let b: f64 = cols[1]
+            .parse()
+            .with_context(|| format!("GTI line {} stop", idx + 1))?;
         intervals.push(GtiInterval::new(a, b));
     }
     if intervals.is_empty() {
@@ -1177,82 +1166,18 @@ fn parse_energy_range(er: &str) -> Result<(f64, f64)> {
     let (elo, ehi) = er
         .split_once(':')
         .context("--energy-range must be formatted as EMIN:EMAX (e.g. 3.0:80.0)")?;
-    let lo: f64 = elo.trim().parse().context("invalid EMIN in --energy-range")?;
-    let hi: f64 = ehi.trim().parse().context("invalid EMAX in --energy-range")?;
+    let lo: f64 = elo
+        .trim()
+        .parse()
+        .context("invalid EMIN in --energy-range")?;
+    let hi: f64 = ehi
+        .trim()
+        .parse()
+        .context("invalid EMAX in --energy-range")?;
     if !lo.is_finite() || !hi.is_finite() || hi <= lo {
         bail!("--energy-range EMAX ({hi}) must be > EMIN ({lo})");
     }
     Ok((lo, hi))
-}
-
-fn validate_channel_maps(caldb_dir: Option<&Path>, units: &[LaxpcUnit]) -> Result<()> {
-    let dir = caldb_dir.context(
-        "--energy-range requires --caldb <dir> containing lxp{10,20,30}.channel files",
-    )?;
-    for &u in units {
-        let cmap_path = dir.join(format!("{}0.channel", u.prefix()));
-        if !cmap_path.is_file() {
-            bail!(
-                "--energy-range requires channel map {}, which was not found",
-                cmap_path.display()
-            );
-        }
-    }
-    Ok(())
-}
-
-fn interp_lon_deg(xs: &[f64], ys: &[f64], x: f64) -> f64 {
-    if xs.is_empty() || ys.is_empty() {
-        return 0.0;
-    }
-    let n = xs.len().min(ys.len());
-    let norm = |d: f64| d.rem_euclid(360.0);
-    if n == 1 || x <= xs[0] {
-        return norm(ys[0]);
-    }
-    if x >= xs[n - 1] {
-        return norm(ys[n - 1]);
-    }
-    let idx = xs[..n].partition_point(|&v| v <= x);
-    let i0 = idx.saturating_sub(1);
-    let i1 = idx.min(n - 1);
-    let dx = xs[i1] - xs[i0];
-    if dx.abs() <= 0.0 {
-        return norm(ys[i0]);
-    }
-    let frac = (x - xs[i0]) / dx;
-    let y0 = norm(ys[i0]);
-    let mut y1 = norm(ys[i1]);
-    if (y1 - y0).abs() > 180.0 {
-        if y1 > y0 {
-            y1 -= 360.0;
-        } else {
-            y1 += 360.0;
-        }
-    }
-    norm(y0 + frac * (y1 - y0))
-}
-
-fn interp_linear(xs: &[f64], ys: &[f64], x: f64) -> f64 {
-    if xs.is_empty() || ys.is_empty() {
-        return 0.0;
-    }
-    let n = xs.len().min(ys.len());
-    if n == 1 || x <= xs[0] {
-        return ys[0];
-    }
-    if x >= xs[n - 1] {
-        return ys[n - 1];
-    }
-    let idx = xs[..n].partition_point(|&v| v <= x);
-    let i0 = idx.saturating_sub(1);
-    let i1 = idx.min(n - 1);
-    let dx = xs[i1] - xs[i0];
-    if dx.abs() <= 0.0 {
-        ys[i0]
-    } else {
-        ys[i0] + (x - xs[i0]) / dx * (ys[i1] - ys[i0])
-    }
 }
 
 fn ensure_parent_dir(path: &Path) -> Result<()> {
@@ -1283,14 +1208,26 @@ fn print_laxpc_run_human(res: &MultiUnitPipelineResult) {
             println!("         RMF recommendation: {rmf}");
         }
         println!(
-            "         Outputs: spec={}, lc={}, gti={}{}",
+            "         Outputs: spec={}, lc={}, gti={}{}{}{}{}",
             u.spectrum_fits_path.display(),
             u.lightcurve_fits_path.display(),
             u.gti_fits_path.display(),
             u.event_fits_path
                 .as_ref()
                 .map(|p| format!(", evn={}", p.display()))
-                .unwrap_or_default()
+                .unwrap_or_default(),
+            u.corr_lightcurve_fits_path
+                .as_ref()
+                .map(|p| format!(", corr_lc={}", p.display()))
+                .unwrap_or_default(),
+            u.bkg_spectrum_fits_path
+                .as_ref()
+                .map(|p| format!(", bkg_spec={}", p.display()))
+                .unwrap_or_default(),
+            u.bkg_lightcurve_fits_path
+                .as_ref()
+                .map(|p| format!(", bkg_lc={}", p.display()))
+                .unwrap_or_default(),
         );
     }
     if let Some(ref orb) = res.orbit_fits_path {
@@ -1303,4 +1240,5 @@ fn print_laxpc_run_human(res: &MultiUnitPipelineResult) {
             res.format_a_total_events
         );
     }
+    print_laxpc_warnings(&res.warnings);
 }

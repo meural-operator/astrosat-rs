@@ -48,7 +48,7 @@ mod tests {
 threads = 8
 
 [laxpc]
-input_dir = "/mnt/d/ISRO/data/sample/laxpc_l1"
+input_dir = "/path/to/data/laxpc_l1"
 units = ["10", "20", "30"]
 tbin = 0.5
 write_format_a_combined = true

@@ -62,12 +62,7 @@ impl GtiSet {
     }
 
     pub fn from_pairs(pairs: &[(f64, f64)]) -> Self {
-        Self::new(
-            pairs
-                .iter()
-                .map(|&(s, e)| GtiInterval::new(s, e))
-                .collect(),
-        )
+        Self::new(pairs.iter().map(|&(s, e)| GtiInterval::new(s, e)).collect())
     }
 
     pub fn from_starts_stops(starts: &[f64], stops: &[f64]) -> Self {
