@@ -1284,12 +1284,19 @@ pub fn read_l2_event_file(
 )> {
     let meta = CztiObsMeta::from_fits(&path)?;
     let fits = FitsFile::open(&path)?;
-    let gaincor_applied = fits
+    let primary_gcor = fits
         .hdu(0)?
         .header()
         .get_str("GAINCOR")
         .map(|s| s.trim().eq_ignore_ascii_case("YES"))
         .unwrap_or(false);
+    let q0_gcor = fits
+        .hdu_by_name("Q0")
+        .ok()
+        .and_then(|h| h.header().get_str("GAINCOR"))
+        .map(|s| s.trim().eq_ignore_ascii_case("YES"))
+        .unwrap_or(false);
+    let gaincor_applied = primary_gcor || q0_gcor;
 
     let mut q_vec = Vec::with_capacity(NUM_QUADS);
     for q in 0..NUM_QUADS {

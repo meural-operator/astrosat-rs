@@ -904,256 +904,293 @@ pub fn run_pipeline(config: &CztiPipelineConfig) -> Result<CztiPipelineSummary> 
         .map(|q| caldb.read_gaincor_lld_uld(q, meta.tstart))
         .collect::<Result<Vec<_>>>()?;
 
-    let (final_gtis, aspects, final_badpix, final_pix_exp, clean_quads_arr, final_lv_arr) =
-        if config.entry_stage <= 2 {
-            let mkf = MkfTable::from_fits(&config.mkf_file)?;
-            let mkf_rules = if let Some(ref tf) = config.mkf_threshold_file {
-                let txt = fs::read_to_string(tf)?;
-                parse_mkf_threshold_text(&txt)
-            } else {
-                config.gtigen.thresholds.clone()
-            };
+    let (
+        final_gtis,
+        aspects,
+        final_badpix,
+        final_pix_exp,
+        clean_quads_arr,
+        final_lv_arr,
+        clean_gaincor_applied,
+    ) = if config.entry_stage <= 2 {
+        let mkf = MkfTable::from_fits(&config.mkf_file)?;
+        let mkf_rules = if let Some(ref tf) = config.mkf_threshold_file {
+            let txt = fs::read_to_string(tf)?;
+            parse_mkf_threshold_text(&txt)
+        } else {
+            config.gtigen.thresholds.clone()
+        };
 
-            let n_mkf = mkf.len();
-            let mut mkf_good = vec![true; n_mkf];
-            for rule in &mkf_rules {
-                if !rule.enabled {
-                    continue;
-                }
-                if let Some(col) = mkf.column(&rule.column) {
-                    for (i, &val) in col.iter().enumerate() {
-                        if !val.is_finite() {
+        let n_mkf = mkf.len();
+        let mut mkf_good = vec![true; n_mkf];
+        for rule in &mkf_rules {
+            if !rule.enabled {
+                continue;
+            }
+            if let Some(col) = mkf.column(&rule.column) {
+                for (i, &val) in col.iter().enumerate() {
+                    if !val.is_finite() {
+                        mkf_good[i] = false;
+                        continue;
+                    }
+                    if let Some(lo) = rule.min {
+                        if val < lo {
                             mkf_good[i] = false;
-                            continue;
                         }
-                        if let Some(lo) = rule.min {
-                            if val < lo {
-                                mkf_good[i] = false;
-                            }
-                        }
-                        if let Some(hi) = rule.max {
-                            if val > hi {
-                                mkf_good[i] = false;
-                            }
+                    }
+                    if let Some(hi) = rule.max {
+                        if val > hi {
+                            mkf_good[i] = false;
                         }
                     }
                 }
             }
-            let mkf_gti = intervals_from_mkf_mask(mkf.times(), &mkf_good);
+        }
+        let mkf_gti = intervals_from_mkf_mask(mkf.times(), &mkf_good);
 
-            let user_gti = if let Some(ref ug_path) = config.user_gti_file {
-                let txt = fs::read_to_string(ug_path)?;
-                Some(parse_user_gti_text(&txt)?)
-            } else {
+        let user_gti = if let Some(ref ug_path) = config.user_gti_file {
+            let txt = fs::read_to_string(ug_path)?;
+            Some(parse_user_gti_text(&txt)?)
+        } else {
+            None
+        };
+
+        let mut final_gtis = generate_czti_gtis(
+            &mkf_gti,
+            &m0_gtis.common,
+            &m0_gtis.quad,
+            if m0_bti.is_empty() {
                 None
-            };
+            } else {
+                Some(&m0_bti)
+            },
+            user_gti.as_deref(),
+            config.gtigen.min_exposure,
+        )?;
 
-            let mut final_gtis = generate_czti_gtis(
-                &mkf_gti,
-                &m0_gtis.common,
-                &m0_gtis.quad,
-                if m0_bti.is_empty() {
-                    None
+        // GAAS: compute per-quadrant average aspect (RA, DEC, TWIST)
+        let mkf_rpy = extract_mkf_rpy_rad(&mkf)?;
+        let aspects: Vec<QuadAspect> = (0..NUM_QUADS)
+            .map(|q| -> Result<QuadAspect> {
+                let (tname, tmat) = caldb.read_teldef(q, meta.tstart)?;
+                let qgti = match config.gti_type {
+                    GtiType::Common => &final_gtis.common,
+                    GtiType::Quad => &final_gtis.quad[q],
+                };
+                let t0 = if bc_events[q].tstart > 0.0 {
+                    bc_events[q].tstart
                 } else {
-                    Some(&m0_bti)
-                },
-                user_gti.as_deref(),
-                config.gtigen.min_exposure,
-            )?;
-
-            // GAAS: compute per-quadrant average aspect (RA, DEC, TWIST)
-            let mkf_rpy = extract_mkf_rpy_rad(&mkf)?;
-            let aspects: Vec<QuadAspect> = (0..NUM_QUADS)
-                .map(|q| -> Result<QuadAspect> {
-                    let (tname, tmat) = caldb.read_teldef(q, meta.tstart)?;
-                    let qgti = match config.gti_type {
-                        GtiType::Common => &final_gtis.common,
-                        GtiType::Quad => &final_gtis.quad[q],
-                    };
-                    let t0 = if bc_events[q].tstart > 0.0 {
-                        bc_events[q].tstart
+                    meta.tstart
+                };
+                let t1 = if bc_events[q].tstop > 0.0 {
+                    bc_events[q].tstop
+                } else {
+                    meta.tstop
+                };
+                Ok(compute_quad_aspect(
+                    q as u8,
+                    tname,
+                    &tmat,
+                    &mkf_rpy,
+                    t0,
+                    t1,
+                    if qgti.is_empty() {
+                        None
                     } else {
-                        meta.tstart
+                        Some(qgti.as_slice())
+                    },
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+
+        for (q, asp) in aspects.iter().enumerate() {
+            summary.quad_aspect_deg[q] = (asp.ra_deg, asp.dec_deg, asp.twist_deg);
+            let apath = config.output_dir.join(format!("{prefix}.aspect_Q{q}"));
+            write_aspect_file(&apath, &meta, asp)?;
+            summary.aspect_paths.push(apath);
+        }
+
+        // Load CALDB badpix
+        let caldb_badpix = caldb.read_badpix(meta.tstart)?;
+
+        let mut final_badpix = BadpixTable::default();
+        let mut final_livetimes: Vec<QuadLivetime> = Vec::with_capacity(NUM_QUADS);
+        let mut final_pix_exp: [Vec<f64>; NUM_QUADS] = [
+            vec![0.0f64; PIXELS_PER_QUAD],
+            vec![0.0f64; PIXELS_PER_QUAD],
+            vec![0.0f64; PIXELS_PER_QUAD],
+            vec![0.0f64; PIXELS_PER_QUAD],
+        ];
+        let mut clean_quads: Vec<QuadEvents> = Vec::with_capacity(NUM_QUADS);
+        let mut double_quads: Vec<QuadEvents> = Vec::with_capacity(NUM_QUADS);
+
+        let write_dbl = match config.evt_sel_algo {
+            EventSelectionAlgo::Default => config.pixclean.write_double_evt,
+            EventSelectionAlgo::Generalized => config.noiseclean.write_double_evt,
+        };
+        let dbl_clean_cfg = EvtCleanConfig {
+            is_double_event: true,
+            ..config.evtclean.clone()
+        };
+
+        let stage2_per_quad: Vec<_> = (0..NUM_QUADS)
+            .into_par_iter()
+            .map(|q| {
+                let qgti = match config.gti_type {
+                    GtiType::Common => &final_gtis.common,
+                    GtiType::Quad => &final_gtis.quad[q],
+                };
+                let (mut single_ev, mut dbl_ev, lv, bp_flags, pexp, sb_btis) =
+                    match config.evt_sel_algo {
+                        EventSelectionAlgo::Default => {
+                            let ds = datasel_quad(&bc_events[q], qgti);
+                            let pc = pixclean_quad(
+                                &ds,
+                                &bc_livetimes[q],
+                                qgti,
+                                &caldb_badpix.flags[q],
+                                &bc_pix_exp[q],
+                                &config.pixclean,
+                            );
+                            (
+                                pc.single_events,
+                                pc.double_events,
+                                pc.livetime,
+                                pc.badpix_flags,
+                                pc.pixel_exposure,
+                                Vec::new(),
+                            )
+                        }
+                        EventSelectionAlgo::Generalized => {
+                            let gc = generalized_clean_quad(
+                                &bc_events[q],
+                                &bc_bunches[q],
+                                &bc_livetimes[q],
+                                Some(qgti),
+                                &caldb_badpix.flags[q],
+                                &gaincor_caldb[q].lld,
+                                &bc_pix_exp[q],
+                                &config.noiseclean,
+                            );
+                            (
+                                gc.single_events,
+                                gc.double_events,
+                                gc.livetime,
+                                gc.badpix_flags,
+                                gc.pixel_exposure,
+                                gc.bti_intervals,
+                            )
+                        }
                     };
-                    let t1 = if bc_events[q].tstop > 0.0 {
-                        bc_events[q].tstop
-                    } else {
-                        meta.tstop
-                    };
-                    Ok(compute_quad_aspect(
-                        q as u8,
-                        tname,
-                        &tmat,
-                        &mkf_rpy,
-                        t0,
-                        t1,
-                        if qgti.is_empty() {
-                            None
-                        } else {
-                            Some(qgti.as_slice())
-                        },
-                    ))
-                })
-                .collect::<Result<Vec<_>>>()?;
 
-            for (q, asp) in aspects.iter().enumerate() {
-                summary.quad_aspect_deg[q] = (asp.ra_deg, asp.dec_deg, asp.twist_deg);
-                let apath = config.output_dir.join(format!("{prefix}.aspect_Q{q}"));
-                write_aspect_file(&apath, &meta, asp)?;
-                summary.aspect_paths.push(apath);
-            }
+                // evtencor (gain correction + secular drift + LLD/ULD cut)
+                let ec = evtencor_quad(
+                    &single_ev,
+                    &gaincor_caldb[q],
+                    meta.tstart,
+                    false,
+                    &config.evtencor,
+                );
+                single_ev = ec.events;
 
-            // Load CALDB badpix
-            let caldb_badpix = caldb.read_badpix(meta.tstart)?;
+                // evtclean (alpha & veto selection)
+                let cleaned = evtclean_quad(&single_ev, &config.evtclean);
 
-            let mut final_badpix = BadpixTable::default();
-            let mut final_livetimes: Vec<QuadLivetime> = Vec::with_capacity(NUM_QUADS);
-            let mut final_pix_exp: [Vec<f64>; NUM_QUADS] = [
-                vec![0.0f64; PIXELS_PER_QUAD],
-                vec![0.0f64; PIXELS_PER_QUAD],
-                vec![0.0f64; PIXELS_PER_QUAD],
-                vec![0.0f64; PIXELS_PER_QUAD],
-            ];
-            let mut clean_quads: Vec<QuadEvents> = Vec::with_capacity(NUM_QUADS);
-            let mut double_quads: Vec<QuadEvents> = Vec::with_capacity(NUM_QUADS);
-
-            let write_dbl = match config.evt_sel_algo {
-                EventSelectionAlgo::Default => config.pixclean.write_double_evt,
-                EventSelectionAlgo::Generalized => config.noiseclean.write_double_evt,
-            };
-            let dbl_clean_cfg = EvtCleanConfig {
-                is_double_event: true,
-                ..config.evtclean.clone()
-            };
-
-            let stage2_per_quad: Vec<_> = (0..NUM_QUADS)
-                .into_par_iter()
-                .map(|q| {
-                    let qgti = match config.gti_type {
-                        GtiType::Common => &final_gtis.common,
-                        GtiType::Quad => &final_gtis.quad[q],
-                    };
-                    let (mut single_ev, mut dbl_ev, lv, bp_flags, pexp, sb_btis) =
-                        match config.evt_sel_algo {
-                            EventSelectionAlgo::Default => {
-                                let ds = datasel_quad(&bc_events[q], qgti);
-                                let pc = pixclean_quad(
-                                    &ds,
-                                    &bc_livetimes[q],
-                                    qgti,
-                                    &caldb_badpix.flags[q],
-                                    &bc_pix_exp[q],
-                                    &config.pixclean,
-                                );
-                                (
-                                    pc.single_events,
-                                    pc.double_events,
-                                    pc.livetime,
-                                    pc.badpix_flags,
-                                    pc.pixel_exposure,
-                                    Vec::new(),
-                                )
-                            }
-                            EventSelectionAlgo::Generalized => {
-                                let gc = generalized_clean_quad(
-                                    &bc_events[q],
-                                    &bc_bunches[q],
-                                    &bc_livetimes[q],
-                                    Some(qgti),
-                                    &caldb_badpix.flags[q],
-                                    &gaincor_caldb[q].lld,
-                                    &bc_pix_exp[q],
-                                    &config.noiseclean,
-                                );
-                                (
-                                    gc.single_events,
-                                    gc.double_events,
-                                    gc.livetime,
-                                    gc.badpix_flags,
-                                    gc.pixel_exposure,
-                                    gc.bti_intervals,
-                                )
-                            }
-                        };
-
-                    // evtencor (gain correction + secular drift + LLD/ULD cut)
-                    let ec = evtencor_quad(
-                        &single_ev,
+                // Match legacy `cztpipeline.py:613-637`: also calibrate & clean double events
+                if write_dbl && !dbl_ev.is_empty() {
+                    let ec_dbl = evtencor_quad(
+                        &dbl_ev,
                         &gaincor_caldb[q],
                         meta.tstart,
                         false,
                         &config.evtencor,
                     );
-                    single_ev = ec.events;
-
-                    // evtclean (alpha & veto selection)
-                    let cleaned = evtclean_quad(&single_ev, &config.evtclean);
-
-                    // Match legacy `cztpipeline.py:613-637`: also calibrate & clean double events
-                    if write_dbl && !dbl_ev.is_empty() {
-                        let ec_dbl = evtencor_quad(
-                            &dbl_ev,
-                            &gaincor_caldb[q],
-                            meta.tstart,
-                            false,
-                            &config.evtencor,
-                        );
-                        dbl_ev = evtclean_quad(&ec_dbl.events, &dbl_clean_cfg);
-                    }
-                    (cleaned, dbl_ev, lv, bp_flags, pexp, sb_btis)
-                })
-                .collect();
-
-            for (q, (cleaned, dbl_ev, lv, bp_flags, pexp, sb_btis)) in
-                stage2_per_quad.into_iter().enumerate()
-            {
-                if !sb_btis.is_empty() {
-                    final_gtis.quad[q] = subtract_intervals(&final_gtis.quad[q], &sb_btis);
+                    dbl_ev = evtclean_quad(&ec_dbl.events, &dbl_clean_cfg);
                 }
-                summary.stage2_clean_events[q] = cleaned.len();
-                summary.quad_exposures_sec[q] = cleaned.exposure;
-                final_badpix.flags[q] = bp_flags;
-                final_pix_exp[q] = pexp;
-                final_livetimes.push(lv);
-                clean_quads.push(cleaned);
-                double_quads.push(dbl_ev);
+                (cleaned, dbl_ev, lv, bp_flags, pexp, sb_btis)
+            })
+            .collect();
+
+        for (q, (cleaned, dbl_ev, lv, bp_flags, pexp, sb_btis)) in
+            stage2_per_quad.into_iter().enumerate()
+        {
+            if !sb_btis.is_empty() {
+                final_gtis.quad[q] = subtract_intervals(&final_gtis.quad[q], &sb_btis);
             }
+            summary.stage2_clean_events[q] = cleaned.len();
+            summary.quad_exposures_sec[q] = cleaned.exposure;
+            final_badpix.flags[q] = bp_flags;
+            final_pix_exp[q] = pexp;
+            final_livetimes.push(lv);
+            clean_quads.push(cleaned);
+            double_quads.push(dbl_ev);
+        }
 
-            let gti_path = config.output_dir.join(format!("{prefix}.gti"));
-            write_gti_file(&gti_path, &meta, &final_gtis)?;
-            summary.gti_path = Some(gti_path);
+        let gti_path = config.output_dir.join(format!("{prefix}.gti"));
+        write_gti_file(&gti_path, &meta, &final_gtis)?;
+        summary.gti_path = Some(gti_path);
 
-            let mut cq_it = clean_quads.into_iter();
-            let clean_quads_arr: [QuadEvents; NUM_QUADS] = [
-                cq_it.next().unwrap(),
-                cq_it.next().unwrap(),
-                cq_it.next().unwrap(),
-                cq_it.next().unwrap(),
+        let mut cq_it = clean_quads.into_iter();
+        let clean_quads_arr: [QuadEvents; NUM_QUADS] = [
+            cq_it.next().unwrap(),
+            cq_it.next().unwrap(),
+            cq_it.next().unwrap(),
+            cq_it.next().unwrap(),
+        ];
+        let mut lv_it = final_livetimes.into_iter();
+        let final_lv_arr: [QuadLivetime; NUM_QUADS] = [
+            lv_it.next().unwrap(),
+            lv_it.next().unwrap(),
+            lv_it.next().unwrap(),
+            lv_it.next().unwrap(),
+        ];
+
+        let badpix_path = config
+            .output_dir
+            .join(format!("{prefix}_{gti_word}_badpix.fits"));
+        write_badpix_file(&badpix_path, &meta, &final_badpix)?;
+        summary.badpix_path = Some(badpix_path);
+
+        let lv_path = config
+            .output_dir
+            .join(format!("{prefix}_{gti_word}_livetime.fits"));
+        write_livetime_file(&lv_path, &meta, &final_lv_arr)?;
+        summary.livetime_path = Some(lv_path);
+
+        write_l2_event_file(
+            &clean_evt_default,
+            &meta,
+            &clean_quads_arr,
+            &combined_veto,
+            &combined_ssm,
+            &combined_temp,
+            &final_gtis,
+            &EventFileWriteOpts {
+                gti_type: Some(config.gti_type),
+                ncompat,
+                gaincor_applied: true,
+                lld_cut: config.evtencor.apply_lld,
+                uld_cut: config.evtencor.apply_uld,
+                pixel_exposure: Some(final_pix_exp.clone()),
+            },
+        )?;
+        summary.clean_evt_path = Some(clean_evt_default.clone());
+
+        if write_dbl {
+            let mut dq_it = double_quads.into_iter();
+            let dbl_arr: [QuadEvents; NUM_QUADS] = [
+                dq_it.next().unwrap(),
+                dq_it.next().unwrap(),
+                dq_it.next().unwrap(),
+                dq_it.next().unwrap(),
             ];
-            let mut lv_it = final_livetimes.into_iter();
-            let final_lv_arr: [QuadLivetime; NUM_QUADS] = [
-                lv_it.next().unwrap(),
-                lv_it.next().unwrap(),
-                lv_it.next().unwrap(),
-                lv_it.next().unwrap(),
-            ];
-
-            let badpix_path = config
+            let dbl_path = config
                 .output_dir
-                .join(format!("{prefix}_{gti_word}_badpix.fits"));
-            write_badpix_file(&badpix_path, &meta, &final_badpix)?;
-            summary.badpix_path = Some(badpix_path);
-
-            let lv_path = config
-                .output_dir
-                .join(format!("{prefix}_{gti_word}_livetime.fits"));
-            write_livetime_file(&lv_path, &meta, &final_lv_arr)?;
-            summary.livetime_path = Some(lv_path);
-
+                .join(format!("{prefix}_{gti_word}_double.evt"));
             write_l2_event_file(
-                &clean_evt_default,
+                &dbl_path,
                 &meta,
-                &clean_quads_arr,
+                &dbl_arr,
                 &combined_veto,
                 &combined_ssm,
                 &combined_temp,
@@ -1167,132 +1204,105 @@ pub fn run_pipeline(config: &CztiPipelineConfig) -> Result<CztiPipelineSummary> 
                     pixel_exposure: Some(final_pix_exp.clone()),
                 },
             )?;
-            summary.clean_evt_path = Some(clean_evt_default.clone());
+            summary.double_evt_path = Some(dbl_path);
+        }
 
-            if write_dbl {
-                let mut dq_it = double_quads.into_iter();
-                let dbl_arr: [QuadEvents; NUM_QUADS] = [
-                    dq_it.next().unwrap(),
-                    dq_it.next().unwrap(),
-                    dq_it.next().unwrap(),
-                    dq_it.next().unwrap(),
-                ];
-                let dbl_path = config
-                    .output_dir
-                    .join(format!("{prefix}_{gti_word}_double.evt"));
-                write_l2_event_file(
-                    &dbl_path,
-                    &meta,
-                    &dbl_arr,
-                    &combined_veto,
-                    &combined_ssm,
-                    &combined_temp,
-                    &final_gtis,
-                    &EventFileWriteOpts {
-                        gti_type: Some(config.gti_type),
-                        ncompat,
-                        gaincor_applied: true,
-                        lld_cut: config.evtencor.apply_lld,
-                        uld_cut: config.evtencor.apply_uld,
-                        pixel_exposure: Some(final_pix_exp.clone()),
-                    },
-                )?;
-                summary.double_evt_path = Some(dbl_path);
+        (
+            final_gtis,
+            aspects,
+            final_badpix,
+            final_pix_exp,
+            clean_quads_arr,
+            final_lv_arr,
+            true,
+        )
+    } else {
+        // entry_stage == 3: load existing Stage 2 outputs from `output_dir` or `l2_input_dir`
+        let clean_evt_in = resolved_evt
+            .as_ref()
+            .ok_or_else(|| CztiError::MissingFile(clean_evt_default.clone()))?;
+        let (_, clean_quads_arr, final_gtis, pexp_opt, already_gcor) =
+            read_l2_event_file(clean_evt_in)?;
+        let (v, s, t) = read_aux_tables(clean_evt_in);
+        combined_veto = v;
+        combined_ssm = s;
+        combined_temp = t;
+        let badpix_suffix = format!("_{gti_word}_badpix.fits");
+        let final_badpix = match resolve_l2_companion(
+            &config.output_dir,
+            resolved_evt_dir,
+            config.l2_input_dir.as_deref(),
+            &companion_prefixes,
+            &badpix_suffix,
+        ) {
+            Some(bp_path) => {
+                summary.badpix_path = Some(bp_path.clone());
+                read_badpix_fits(&bp_path)?
             }
-
-            (
-                final_gtis,
-                aspects,
-                final_badpix,
-                final_pix_exp,
-                clean_quads_arr,
-                final_lv_arr,
-            )
-        } else {
-            // entry_stage == 3: load existing Stage 2 outputs from `output_dir` or `l2_input_dir`
-            let clean_evt_in = resolved_evt
-                .as_ref()
-                .ok_or_else(|| CztiError::MissingFile(clean_evt_default.clone()))?;
-            let (_, clean_quads_arr, final_gtis, pexp_opt, _) = read_l2_event_file(clean_evt_in)?;
-            let (v, s, t) = read_aux_tables(clean_evt_in);
-            combined_veto = v;
-            combined_ssm = s;
-            combined_temp = t;
-            let badpix_suffix = format!("_{gti_word}_badpix.fits");
-            let final_badpix = match resolve_l2_companion(
-                &config.output_dir,
-                resolved_evt_dir,
-                config.l2_input_dir.as_deref(),
-                &companion_prefixes,
-                &badpix_suffix,
-            ) {
-                Some(bp_path) => {
-                    summary.badpix_path = Some(bp_path.clone());
-                    read_badpix_fits(&bp_path)?
-                }
-                None => caldb.read_badpix(meta.tstart)?,
-            };
-            let lv_suffix = format!("_{gti_word}_livetime.fits");
-            let final_lv_arr = match resolve_l2_companion(
-                &config.output_dir,
-                resolved_evt_dir,
-                config.l2_input_dir.as_deref(),
-                &companion_prefixes,
-                &lv_suffix,
-            ) {
-                Some(lv_path) => {
-                    summary.livetime_path = Some(lv_path.clone());
-                    read_livetime_file(&lv_path)?
-                }
-                None => [
-                    QuadLivetime::default(),
-                    QuadLivetime::default(),
-                    QuadLivetime::default(),
-                    QuadLivetime::default(),
-                ],
-            };
-            let mut aspects = Vec::with_capacity(NUM_QUADS);
-            for q in 0..NUM_QUADS {
-                let asp_suffix = format!(".aspect_Q{q}");
-                let asp = match resolve_l2_companion(
-                    &config.output_dir,
-                    resolved_evt_dir,
-                    config.l2_input_dir.as_deref(),
-                    &companion_prefixes,
-                    &asp_suffix,
-                ) {
-                    Some(apath) => {
-                        summary.aspect_paths.push(apath.clone());
-                        read_aspect_file(&apath, q as u8)?
-                    }
-                    None => QuadAspect {
-                        quad_id: q as u8,
-                        ..Default::default()
-                    },
-                };
-                summary.quad_aspect_deg[q] = (asp.ra_deg, asp.dec_deg, asp.twist_deg);
-                summary.stage2_clean_events[q] = clean_quads_arr[q].len();
-                summary.quad_exposures_sec[q] = clean_quads_arr[q].exposure;
-                aspects.push(asp);
-            }
-            let final_pix_exp = pexp_opt.unwrap_or_else(|| {
-                [
-                    vec![1.0; PIXELS_PER_QUAD],
-                    vec![1.0; PIXELS_PER_QUAD],
-                    vec![1.0; PIXELS_PER_QUAD],
-                    vec![1.0; PIXELS_PER_QUAD],
-                ]
-            });
-            summary.clean_evt_path = Some(clean_evt_in.clone());
-            (
-                final_gtis,
-                aspects,
-                final_badpix,
-                final_pix_exp,
-                clean_quads_arr,
-                final_lv_arr,
-            )
+            None => caldb.read_badpix(meta.tstart)?,
         };
+        let lv_suffix = format!("_{gti_word}_livetime.fits");
+        let final_lv_arr = match resolve_l2_companion(
+            &config.output_dir,
+            resolved_evt_dir,
+            config.l2_input_dir.as_deref(),
+            &companion_prefixes,
+            &lv_suffix,
+        ) {
+            Some(lv_path) => {
+                summary.livetime_path = Some(lv_path.clone());
+                read_livetime_file(&lv_path)?
+            }
+            None => [
+                QuadLivetime::default(),
+                QuadLivetime::default(),
+                QuadLivetime::default(),
+                QuadLivetime::default(),
+            ],
+        };
+        let mut aspects = Vec::with_capacity(NUM_QUADS);
+        for q in 0..NUM_QUADS {
+            let asp_suffix = format!(".aspect_Q{q}");
+            let asp = match resolve_l2_companion(
+                &config.output_dir,
+                resolved_evt_dir,
+                config.l2_input_dir.as_deref(),
+                &companion_prefixes,
+                &asp_suffix,
+            ) {
+                Some(apath) => {
+                    summary.aspect_paths.push(apath.clone());
+                    read_aspect_file(&apath, q as u8)?
+                }
+                None => QuadAspect {
+                    quad_id: q as u8,
+                    ..Default::default()
+                },
+            };
+            summary.quad_aspect_deg[q] = (asp.ra_deg, asp.dec_deg, asp.twist_deg);
+            summary.stage2_clean_events[q] = clean_quads_arr[q].len();
+            summary.quad_exposures_sec[q] = clean_quads_arr[q].exposure;
+            aspects.push(asp);
+        }
+        let final_pix_exp = pexp_opt.unwrap_or_else(|| {
+            [
+                vec![1.0; PIXELS_PER_QUAD],
+                vec![1.0; PIXELS_PER_QUAD],
+                vec![1.0; PIXELS_PER_QUAD],
+                vec![1.0; PIXELS_PER_QUAD],
+            ]
+        });
+        summary.clean_evt_path = Some(clean_evt_in.clone());
+        (
+            final_gtis,
+            aspects,
+            final_badpix,
+            final_pix_exp,
+            clean_quads_arr,
+            final_lv_arr,
+            already_gcor,
+        )
+    };
 
     if config.exit_stage < 3 {
         return Ok(summary);
@@ -1546,7 +1556,7 @@ pub fn run_pipeline(config: &CztiPipelineConfig) -> Result<CztiPipelineSummary> 
             &final_lv_arr[q],
             renorm_weights.as_ref(),
             &gc_bind,
-            true,
+            clean_gaincor_applied,
             &syserr,
             meta.tstart,
             meta.tstop,
