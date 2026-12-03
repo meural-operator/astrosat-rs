@@ -341,7 +341,7 @@ pub enum CztiOutputTypeArg {
 #[derive(Debug, Subcommand)]
 pub enum CztiCommand {
     /// Run the full end-to-end AstroSat CZTI Level-1 -> Level-2 pipeline.
-    Run(CztiRunArgs),
+    Run(Box<CztiRunArgs>),
     /// Stage 1a: Decode 2048-byte Level-1 modeM0 packets into raw events, bunches, and headers.
     Decode(CztiDecodeArgs),
     /// Stage 1b: Identify and clean cosmic-ray bunches and compute livetime/pixel exposure.
@@ -771,7 +771,7 @@ pub struct CztiFlagbadpixArgs {
 #[derive(Debug, Subcommand)]
 pub enum LaxpcCommand {
     /// Run the full end-to-end AstroSat LAXPC Level-1 -> Level-2 pipeline.
-    Run(LaxpcRunArgs),
+    Run(Box<LaxpcRunArgs>),
     /// Stage 1+2: Sort, deduplicate, and decode Level-1 EA/BB telemetry frames.
     Decode(LaxpcDecodeArgs),
     /// Stage 4: Generate standard MKF + BBC Good Time Intervals (`GTI`).
