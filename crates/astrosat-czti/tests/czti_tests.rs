@@ -1214,11 +1214,61 @@ fn audit_integrity_and_legacy_parity_regression_suite() {
         pix_flag::GOOD,
         "single spike bin must not trigger >=120ks (8-sigma, 2-bin) threshold"
     );
+    assert!(
+        (NoiseCleanConfig::default().flicker_energy_thresh_kev - 50_000.0).abs() < 1e-3,
+        "default flicker_energy_thresh_kev must match config/flickPixThreshold.txt (50000)"
+    );
+    // Verify gapped multi-orbit duty cycle uses numbin_100s mean denominator (preventing false
+    // flickering flags on moderate Poisson fluctuations across orbital gaps)
+    let mut ev_gap = QuadEvents::new(0);
+    ev_gap.exposure = 4_000.0;
+    let mut gti_gap = Vec::new();
+    for orb in 0..4usize {
+        let orb_start = 1_000.0 + (orb as f64) * 2_000.0;
+        gti_gap.push((orb_start, orb_start + 1_000.0));
+        for b in 0..10usize {
+            let tb = orb_start + (b as f64) * 100.0;
+            for p in 1..=10u8 {
+                let mult = if p == 1 && b % 2 == 0 { 2 } else { 1 };
+                for m in 0..mult {
+                    ev_gap
+                        .time
+                        .push(tb + 1.0 + (p as f64) * 0.5 + (m as f64) * 0.01);
+                    ev_gap.cztseccnt.push(tb + 1.0);
+                    ev_gap.cztntick.push(0);
+                    ev_gap.pha.push(50);
+                    ev_gap.detid.push(0);
+                    ev_gap.pixid.push(p);
+                    ev_gap.detx.push(p);
+                    ev_gap.dety.push(63);
+                    ev_gap.veto.push(0);
+                    ev_gap.alpha.push(0);
+                    ev_gap.pi.push(40);
+                    ev_gap.energy.push(25.0);
+                }
+            }
+        }
+    }
+    let fp_gap = flickpixclean_quad_with_gti(
+        &ev_gap,
+        &bp_init,
+        &pe_init,
+        Some(&gti_gap),
+        &NoiseCleanConfig::default(),
+    );
+    assert_eq!(
+        fp_gap.badpix_flags[1],
+        pix_flag::GOOD,
+        "steady pixel with orbital gaps must not be flagged flickering by numbin_100s denominator"
+    );
 
     // 8b. superbunchclean pairwise 3x3 neighborhood guard: adjacent mag==1 pairs (d=1.0) MUST count
+    // on merged superbunches (`63 + 63 = 126 > super_bunch_size=100` within <= 30 us), while bunches
+    // <= 100 or diffuse superbunches (allowable_hot <= 3.0) produce zero BTIs, and GTI livetime
+    // masking zeroes bins outside GTI and scales overlap bins.
     let mut ev_sb = QuadEvents::new(0);
     // Create a dense 2x4 cluster of 8 single-count pixels (mag=1 each, adjacent d=1) inside 0.1s
-    // after a heavy bunch at t=100.0s: allowable_hot = sum(cij)/8 >> 3.0 -> triggers BTI!
+    // after a merged superbunch at t=100.0s: allowable_hot = sum(cij)/8 >> 1.0 -> triggers BTI!
     for dx in 0..4u8 {
         for dy in 0..2u8 {
             let t = 100.01 + ((dx * 2 + dy) as f64) * 0.005;
@@ -1238,9 +1288,16 @@ fn audit_integrity_and_legacy_parity_regression_suite() {
     b_sb.time.push(100.0);
     b_sb.time_dfs.push(0);
     b_sb.time_dsl.push(0);
-    b_sb.num_event.push(30); // heavy bunch (>=15)
+    b_sb.num_event.push(63);
     b_sb.detid1.push(0);
     b_sb.detid_fevt.push(0);
+    b_sb.time.push(100.000010); // 10 us <= 30 us: merges with preceding 63 -> 126 > 100
+    b_sb.time_dfs.push(0);
+    b_sb.time_dsl.push(0);
+    b_sb.num_event.push(63);
+    b_sb.detid1.push(0);
+    b_sb.detid_fevt.push(0);
+
     let lv_sb = QuadLivetime {
         quad_id: 0,
         time: (95..110).map(|s| s as f64 + 0.5).collect(),
@@ -1254,8 +1311,62 @@ fn audit_integrity_and_legacy_parity_regression_suite() {
     let sb_res = superbunchclean_quad(&ev_sb, &b_sb, &lv_sb, &cfg_sb);
     assert!(
         !sb_res.bti_intervals.is_empty(),
-        "adjacent mag==1 cluster must satisfy pairwise counter4>2 and generate heavy-bunch BTI"
+        "merged superbunch (>100) + adjacent mag==1 cluster must satisfy pairwise counter4>2 and generate BTI"
     );
+
+    // 30-event bunch (<= 100) must produce zero BTIs even with concentrated events
+    let mut b_small = BunchTable::default();
+    b_small.time.push(100.0);
+    b_small.time_dfs.push(0);
+    b_small.time_dsl.push(0);
+    b_small.num_event.push(30);
+    b_small.detid1.push(0);
+    b_small.detid_fevt.push(0);
+    let sb_small = superbunchclean_quad(&ev_sb, &b_small, &lv_sb, &cfg_sb);
+    assert!(
+        sb_small.bti_intervals.is_empty(),
+        "30-event bunch (<= 100) must produce zero BTIs"
+    );
+
+    // 126-event superbunch with diffuse (well-separated) events must yield allowable_hot <= 3.0 -> zero BTIs
+    let mut ev_diff = QuadEvents::new(0);
+    for (k, (px, py)) in [(0u8, 0u8), (60, 0), (0, 60), (60, 60)]
+        .into_iter()
+        .enumerate()
+    {
+        let t = 100.01 + (k as f64) * 0.01;
+        ev_diff.time.push(t);
+        ev_diff.cztseccnt.push(t);
+        ev_diff.cztntick.push(0);
+        ev_diff.pha.push(50);
+        ev_diff.detid.push(0);
+        ev_diff.pixid.push(0);
+        ev_diff.detx.push(px);
+        ev_diff.dety.push(py);
+        ev_diff.veto.push(0);
+        ev_diff.alpha.push(0);
+    }
+    let sb_diff = superbunchclean_quad(&ev_diff, &b_sb, &lv_sb, &NoiseCleanConfig::default());
+    assert!(
+        sb_diff.bti_intervals.is_empty(),
+        "diffuse events after superbunch must yield allowable_hot <= 3.0 -> zero BTIs"
+    );
+
+    // GTI-aware livetime masking must zero outside-GTI bins and scale overlap bins accurately
+    let sb_gti_res = astrosat_czti::superbunchclean_quad_with_gti(
+        &ev_diff,
+        &b_sb,
+        &lv_sb,
+        Some(&[(97.5, 102.0)]),
+        &NoiseCleanConfig::default(),
+    );
+    assert!(sb_gti_res.bti_intervals.is_empty());
+    // idx 0 (95..96) and idx 1 (96..97) outside GTI -> 0.0; idx 2 (97..98) 0.5 overlap -> 0.5;
+    // idx 3..6 (98..102) inside GTI -> 1.0; idx 7+ (102..110) outside -> 0.0
+    assert_eq!(sb_gti_res.livetime.fracexp[0], 0.0);
+    assert!((sb_gti_res.livetime.fracexp[2] - 0.5).abs() < 1e-12);
+    assert!((sb_gti_res.livetime.fracexp[3] - 1.0).abs() < 1e-12);
+    assert_eq!(sb_gti_res.livetime.fracexp[8], 0.0);
 
     // 8c. bindata non-dyadic frac_binsize remainder wrap-around (`0.1 + 3e-8` with `time_binsize=1.0`)
     let mut ev_bd = QuadEvents::new(0);
@@ -2398,4 +2509,47 @@ fn real_caldb_bindata_collimator_cutoff_warning_at_5_2_deg() {
         res.warnings
     );
     assert!(res.warnings.iter().all(|w| w.contains("4.89")));
+}
+
+#[test]
+fn noisypixclean_marks_caldb_noisy_with_low_counts_as_dead() {
+    let mut ev = QuadEvents::new(0);
+    // Give pixels 1..4096 11 counts each (total >= 4096 * 10 so dead_thresh == 10),
+    // and give pixel 0 only 5 counts (< dead_thresh).
+    let mut push_ev = |det: u8, pix: u8, k: u8| {
+        let (dx, dy) = detid_pixid_to_detxy(0, det, pix);
+        let t = 100.0 + f64::from(k);
+        ev.time.push(t);
+        ev.cztseccnt.push(t);
+        ev.cztntick.push(0);
+        ev.pha.push(100);
+        ev.detid.push(det);
+        ev.pixid.push(pix);
+        ev.detx.push(dx);
+        ev.dety.push(dy);
+        ev.veto.push(0);
+        ev.alpha.push(0);
+    };
+    for k in 0..5u8 {
+        push_ev(0, 0, k);
+    }
+    for idx in 1..PIXELS_PER_QUAD {
+        let det = (idx / 256) as u8;
+        let pix = (idx % 256) as u8;
+        for k in 0..11u8 {
+            push_ev(det, pix, k);
+        }
+    }
+    let mut caldb_badpix = vec![pix_flag::GOOD; PIXELS_PER_QUAD];
+    caldb_badpix[0] = pix_flag::NOISY;
+    let in_exp = vec![1.0f64; PIXELS_PER_QUAD];
+    let cfg = NoiseCleanConfig::default();
+
+    let res = noisypixclean_quad(&ev, &caldb_badpix, &in_exp, &cfg);
+    assert_eq!(
+        res.badpix_flags[0],
+        pix_flag::DEAD,
+        "CALDB NOISY pixel with < dead_pix_threshold counts must be flagged DEAD (matching cztnoisypixclean.c:432)"
+    );
+    assert_eq!(res.pixel_exposure[0], 0.0);
 }

@@ -38,6 +38,9 @@ pub struct NoiseCleanConfig {
     pub flicker_time_bin_sec: f64,
     pub flicker_sigma: f64,
     pub flicker_num_times: usize,
+    /// Energy split threshold in keV (`config/flickPixThreshold.txt: flick_energy_thresh 50000`).
+    #[serde(default = "default_flicker_energy_thresh_kev")]
+    pub flicker_energy_thresh_kev: f32,
 
     // czteventsep
     /// Single/double separation coincidence window in seconds (default: `30e-6` s = 30 us,
@@ -65,49 +68,57 @@ impl Default for NoiseCleanConfig {
             flicker_time_bin_sec: 100.0,
             flicker_sigma: 6.0,
             flicker_num_times: 2,
+            flicker_energy_thresh_kev: default_flicker_energy_thresh_kev(),
             double_time_sec: 30e-6,
             write_double_evt: false,
         }
     }
 }
 
+fn default_flicker_energy_thresh_kev() -> f32 {
+    50_000.0
+}
+
 /// Merge consecutive onboard bunches that saturated at `num_event == 63` within `<= 30 us`
-/// (`cztsuperbunchclean.c:405-439`, `cztheavybunchclean.c:720-740`).
+/// (`cztsuperbunchclean.c:402-455`, `cztheavybunchclean.c:459-555`).
 ///
-/// Returns `(merged_end_time, merged_size, representative_detid)` tuples.
+/// Returns `(merged_time, merged_size, representative_detid)` tuples using raw `NUMEVENT` counts.
 pub fn merge_split_bunches(bunches: &BunchTable) -> Vec<(f64, usize, u8)> {
     let nb = bunches.len();
     let mut out = Vec::with_capacity(nb);
     let mut i = 0usize;
     while i < nb {
-        let mut size = (bunches.num_event[i] as usize) + 1;
-        let mut end_t = bunches.time[i] + (bunches.time_dsl[i] as f64) * 20e-6;
+        let mut size = bunches.num_event[i] as usize;
+        let mut t_val = bunches.time[i];
         let rep_det = bunches
             .detid_fevt
             .get(i)
             .copied()
             .filter(|&d| d < 16)
-            .or_else(|| Some(bunches.detid1[i]).filter(|&d| d < 16))
+            .or_else(|| bunches.detid1.get(i).copied().filter(|&d| d < 16))
             .unwrap_or(0);
 
         if bunches.num_event[i] == 63 {
+            let mut cur_end =
+                bunches.time[i] + (bunches.time_dsl.get(i).copied().unwrap_or(0) as f64) * 20e-6;
             let mut j = i + 1;
             while j < nb {
-                let next_start = bunches.time[j] - (bunches.time_dfs[j] as f64) * 20e-6;
-                if next_start - end_t <= 30e-6 {
-                    end_t = bunches.time[j] + (bunches.time_dsl[j] as f64) * 20e-6;
-                    size += (bunches.num_event[j] as usize) + 1;
+                let next_dfs = bunches.time_dfs.get(j).copied().unwrap_or(0) as f64;
+                let next_start = bunches.time[j] - next_dfs * 20e-6;
+                if next_start - cur_end <= 30e-6 {
+                    let j_end = bunches.time[j]
+                        + (bunches.time_dsl.get(j).copied().unwrap_or(0) as f64) * 20e-6;
+                    t_val = j_end;
+                    cur_end = j_end;
+                    size += bunches.num_event[j] as usize;
                     i = j;
-                    if bunches.num_event[j] != 63 {
-                        break;
-                    }
                     j += 1;
                 } else {
                     break;
                 }
             }
         }
-        out.push((end_t, size, rep_det));
+        out.push((t_val, size, rep_det));
         i += 1;
     }
     out
@@ -176,7 +187,7 @@ pub fn noisypixclean_quad(
         1
     };
     for i in 0..PIXELS_PER_QUAD {
-        if dph_raw[i] < dead_thresh && flags[i] < pix_flag::NOISY {
+        if dph_raw[i] < dead_thresh {
             flags[i] = pix_flag::DEAD;
         }
     }
@@ -264,18 +275,33 @@ pub struct SuperBunchCleanResult {
 }
 
 /// Step 2 of Generalized v3.0: `cztsuperbunchclean` — merges `bunsize == 63` split bunches,
-/// detects super-bunches (`size >= super_bunch_size` or clustered heavy bunches in 1 ms / 10 ms),
 /// evaluates weighted spatial hotness `magnitude_k * magnitude_m / d` with 3x3 neighbor guard over
-/// the `dph_time` (100 ms) window, removes contaminated BTIs, and updates livetime
-/// (`cztsuperbunchclean.c:405-682`).
+/// the `dph_time` (100 ms) window strictly for super-bunches (`bsize > super_bunch_size`), removes
+/// contaminated BTIs, and masks livetime against `gti - btis` (`cztsuperbunchclean.c:402-1116`).
 pub fn superbunchclean_quad(
     events: &QuadEvents,
     bunches: &BunchTable,
     in_livetime: &QuadLivetime,
     cfg: &NoiseCleanConfig,
 ) -> SuperBunchCleanResult {
+    superbunchclean_quad_with_gti(events, bunches, in_livetime, None, cfg)
+}
+
+/// GTI-aware variant of [`superbunchclean_quad`] that masks 1-s livetime bins against
+/// `gti - btis` (zeroing SAA/outside-GTI bins and scaling overlap bins identically to
+/// `cztsuperbunchclean.c:1052-1116`).
+pub fn superbunchclean_quad_with_gti(
+    events: &QuadEvents,
+    bunches: &BunchTable,
+    in_livetime: &QuadLivetime,
+    gti: Option<&[(f64, f64)]>,
+    cfg: &NoiseCleanConfig,
+) -> SuperBunchCleanResult {
     let mut out_lv = in_livetime.clone();
     if events.is_empty() || bunches.is_empty() {
+        if let Some(ivs) = gti {
+            mask_livetime_by_gti(&mut out_lv, ivs);
+        }
         return SuperBunchCleanResult {
             events: events.clone(),
             livetime: out_lv,
@@ -283,75 +309,37 @@ pub fn superbunchclean_quad(
         };
     }
 
-    // Merge split 63-event bunches (`cztsuperbunchclean.c:405-439`)
+    // Merge split 63-event bunches and collect only `bsize > super_bunch_size` candidates
+    // (`cztsuperbunchclean.c:395-455`)
     let merged = merge_split_bunches(bunches);
-    let nb = merged.len();
-    let mut super_times: Vec<f64> = Vec::new();
-    let mut heavy_times: Vec<f64> = Vec::new();
-
+    let has_span = events.tstop > events.tstart;
+    let mut super_candidates: Vec<f64> = Vec::new();
     for &(t0, bsize, _) in &merged {
-        if bsize > cfg.heavy_bunch_size {
-            heavy_times.push(t0);
-        }
-    }
-
-    for i in 0..nb {
-        let (t0, bsize, _) = merged[i];
-        if bsize >= cfg.super_bunch_size {
-            super_times.push(t0);
+        if has_span && (t0 < events.tstart - 1.0 || t0 > events.tstop) {
             continue;
         }
-        let mut cnt_1ms = 0usize;
-        let mut cnt_10ms = 0usize;
-        for &(tj, sz, _) in &merged[i..nb] {
-            let dt = tj - t0;
-            if dt > 0.010 {
-                break;
-            }
-            if sz >= cfg.heavy_bunch_size {
-                cnt_10ms += 1;
-                if dt <= 0.001 {
-                    cnt_1ms += 1;
-                }
-            }
-        }
-        if cnt_1ms >= cfg.heavy_bun_thresh_count_1ms || cnt_10ms >= cfg.heavy_bun_thresh_count_10ms
-        {
-            super_times.push(t0);
+        if bsize > cfg.super_bunch_size {
+            super_candidates.push(t0);
         }
     }
 
     let mut btis: Vec<(f64, f64)> = Vec::new();
     let mut keep = vec![true; events.len()];
 
-    // Unconditional 100 ms BTI for super-bunches
-    for &t_sb in &super_times {
+    // Weighted spatial hotness check (`magnitude_k * magnitude_m / d`, `allowable_hot = total_hotness / n_hot_pix`,
+    // `cztsuperbunchclean.c:482-682`) over `dph_time` window for `super_candidates` only
+    let mut dph = vec![0u32; QUAD_DIM * QUAD_DIM];
+    let mut dph_hot = vec![0u8; QUAD_DIM * QUAD_DIM];
+    for &t_sb in &super_candidates {
         let win_stop = t_sb + cfg.dph_time;
         let lo = events.time.partition_point(|&t| t < t_sb);
         let hi = events.time.partition_point(|&t| t <= win_stop);
-        for flag in keep.iter_mut().take(hi).skip(lo) {
-            *flag = false;
-        }
-        btis.push((t_sb, win_stop));
-    }
-
-    // Weighted spatial hotness check (`magnitude_k * magnitude_m / d`, `allowable_hot = total_hotness / n_hot_pix`,
-    // `cztsuperbunchclean.c:600-665`) over single `dph_time` window for heavy bunches
-    let mut dph = vec![0u32; QUAD_DIM * QUAD_DIM];
-    let mut dph_hot = vec![0u8; QUAD_DIM * QUAD_DIM];
-    for &t_hb in &heavy_times {
-        let win_stop = t_hb + cfg.dph_time;
-        let lo = events.time.partition_point(|&t| t < t_hb);
-        let hi = events.time.partition_point(|&t| t <= win_stop);
-        if hi <= lo + 2 {
+        if hi <= lo {
             continue;
         }
         dph.fill(0);
         dph_hot.fill(0);
         for k in lo..hi {
-            if !keep[k] {
-                continue;
-            }
             let x = (events.detx[k] as usize).min(QUAD_DIM - 1);
             let y = (events.dety[k] as usize).min(QUAD_DIM - 1);
             dph[x * QUAD_DIM + y] += 1;
@@ -418,24 +406,29 @@ pub fn superbunchclean_quad(
             for flag in keep.iter_mut().take(hi).skip(lo) {
                 *flag = false;
             }
-            btis.push((t_hb, win_stop));
+            btis.push((t_sb, win_stop));
         }
     }
 
-    // Merge overlapping BTIs and subtract from livetime
+    // Merge overlapping BTIs and update livetime
     let btis = crate::gtigen::normalize_intervals(&btis);
     if !out_lv.time.is_empty() {
-        let binsize = if out_lv.time.len() >= 2 {
-            (out_lv.time[1] - out_lv.time[0]).max(1e-6)
+        if let Some(ivs) = gti {
+            let final_gti = crate::gtigen::subtract_intervals(ivs, &btis);
+            mask_livetime_by_gti(&mut out_lv, &final_gti);
         } else {
-            out_lv.binsize.max(1e-6)
-        };
-        let tstarti = (out_lv.time[0] - 0.5 * binsize) as i64;
-        for &(a, b) in &btis {
-            update_livetime(a, b, &mut out_lv.fracexp, tstarti, 1.0, false, binsize);
-        }
-        for lv in &mut out_lv.fracexp {
-            *lv = lv.max(0.0);
+            let binsize = if out_lv.time.len() >= 2 {
+                (out_lv.time[1] - out_lv.time[0]).max(1e-6)
+            } else {
+                out_lv.binsize.max(1e-6)
+            };
+            let tstarti = (out_lv.time[0] - 0.5 * binsize) as i64;
+            for &(a, b) in &btis {
+                update_livetime(a, b, &mut out_lv.fracexp, tstarti, 1.0, false, binsize);
+            }
+            for lv in &mut out_lv.fracexp {
+                *lv = lv.max(0.0);
+            }
         }
     }
 
@@ -443,6 +436,44 @@ pub fn superbunchclean_quad(
         events: events.filter_by_mask(&keep),
         livetime: out_lv,
         bti_intervals: btis,
+    }
+}
+
+/// Mask and scale 1-s livetime bins against normalized GTI intervals in O(N + M)
+/// (`cztsuperbunchclean.c:1052-1116`).
+fn mask_livetime_by_gti(out_lv: &mut QuadLivetime, final_gti: &[(f64, f64)]) {
+    if out_lv.time.is_empty() {
+        return;
+    }
+    let binsize = if out_lv.time.len() >= 2 {
+        (out_lv.time[1] - out_lv.time[0]).max(1e-6)
+    } else {
+        out_lv.binsize.max(1e-6)
+    };
+    let half = 0.5 * binsize;
+    let norm_gti = crate::gtigen::normalize_intervals(final_gti);
+    let mut g_idx = 0usize;
+    for (t, lv) in out_lv.time.iter().zip(out_lv.fracexp.iter_mut()) {
+        let bin_lo = *t - half;
+        let bin_hi = *t + half;
+        while g_idx < norm_gti.len() && norm_gti[g_idx].1 <= bin_lo {
+            g_idx += 1;
+        }
+        let mut livfrac = 0.0f64;
+        let mut k = g_idx;
+        while k < norm_gti.len() && norm_gti[k].0 < bin_hi {
+            let ov = norm_gti[k].1.min(bin_hi) - norm_gti[k].0.max(bin_lo);
+            if ov > 0.0 {
+                livfrac += ov;
+            }
+            k += 1;
+        }
+        if livfrac <= 0.0 {
+            *lv = 0.0;
+        } else {
+            let cur = (*lv).clamp(0.0, binsize);
+            *lv = (livfrac - (binsize - cur) * (livfrac / binsize)).max(0.0);
+        }
     }
 }
 
@@ -700,6 +731,7 @@ pub fn flickpixclean_quad_with_gti(
         .map(crate::gtigen::normalize_intervals);
     let min_bin_live = (0.2 * cfg.flicker_time_bin_sec).min(20.0);
 
+    let numbin_100s = ((t1 - t0) / cfg.flicker_time_bin_sec).floor().max(0.0) as usize;
     let has_energy = events.energy.len() == events.len();
     let mut bin_lt = vec![0u32; PIXELS_PER_QUAD];
     let mut bin_gt = vec![0u32; PIXELS_PER_QUAD];
@@ -712,7 +744,7 @@ pub fn flickpixclean_quad_with_gti(
     let mut n_valid_lt = 0usize;
     let mut n_valid_gt = 0usize;
 
-    // 1. 100 s binned `<50 keV` & `>=50 keV` quadrant-rate normalized temporal lightcurve collection
+    // 1. 100 s binned `< flick_energy_thresh` & `>= flick_energy_thresh` normalized lightcurves
     let mut cursor = 0usize;
     while cursor < events.len() {
         let tc = events.time[cursor];
@@ -721,6 +753,7 @@ pub fn flickpixclean_quad_with_gti(
             continue;
         }
         let bin_idx = ((tc - t0) / cfg.flicker_time_bin_sec).floor();
+        let bin_idx_u = bin_idx.max(0.0) as usize;
         let bin_start = t0 + bin_idx * cfg.flicker_time_bin_sec;
         let bin_end = t0 + (bin_idx + 1.0) * cfg.flicker_time_bin_sec;
         let start_cursor = cursor;
@@ -732,7 +765,7 @@ pub fn flickpixclean_quad_with_gti(
         while cursor < events.len() && events.time[cursor] < bin_end {
             let idx = (events.detid[cursor] as usize) * 256 + (events.pixid[cursor] as usize);
             if idx < PIXELS_PER_QUAD && flags[idx] < pix_flag::NOISY {
-                let high_e = has_energy && events.energy[cursor] >= 50.0;
+                let high_e = has_energy && events.energy[cursor] >= cfg.flicker_energy_thresh_kev;
                 if high_e {
                     if bin_gt[idx] == 0 {
                         touched_gt.push(idx);
@@ -753,24 +786,26 @@ pub fn flickpixclean_quad_with_gti(
             cursor += 1;
         }
 
-        let bin_live_ok = norm_gti
-            .as_deref()
-            .is_none_or(|ivs| gti_overlap_sec(ivs, bin_start, bin_end) >= min_bin_live);
+        if bin_idx_u < numbin_100s {
+            let bin_live_ok = norm_gti
+                .as_deref()
+                .is_none_or(|ivs| gti_overlap_sec(ivs, bin_start, bin_end) >= min_bin_live);
 
-        if bin_live_ok {
-            if lc_lt > 0 {
-                let inv = 1.0 / (lc_lt as f64);
-                for &idx in &touched_lt {
-                    pix_vals_lt[idx].push((bin_lt[idx] as f64) * inv);
+            if bin_live_ok {
+                if lc_lt > 0 {
+                    let inv = 1.0 / (lc_lt as f64);
+                    for &idx in &touched_lt {
+                        pix_vals_lt[idx].push((bin_lt[idx] as f64) * inv);
+                    }
+                    n_valid_lt += 1;
                 }
-                n_valid_lt += 1;
-            }
-            if lc_gt > 0 {
-                let inv = 1.0 / (lc_gt as f64);
-                for &idx in &touched_gt {
-                    pix_vals_gt[idx].push((bin_gt[idx] as f64) * inv);
+                if lc_gt > 0 {
+                    let inv = 1.0 / (lc_gt as f64);
+                    for &idx in &touched_gt {
+                        pix_vals_gt[idx].push((bin_gt[idx] as f64) * inv);
+                    }
+                    n_valid_gt += 1;
                 }
-                n_valid_gt += 1;
             }
         }
         for &idx in &touched_lt {
@@ -781,16 +816,17 @@ pub fn flickpixclean_quad_with_gti(
         }
     }
 
-    // Per-pixel TEMPORAL mean and SD across valid 100 s bins (`cztflickpixclean.c:531-648`)
+    // Per-pixel TEMPORAL mean (`/ numbin_100s`) and SD (`/ n_valid`) (`cztflickpixclean.c:572-589`)
     let exceeds_temporal = |vals: &[f64], n_valid: usize| -> bool {
-        if n_valid < 2 || vals.is_empty() {
+        if numbin_100s == 0 || n_valid < 2 || vals.is_empty() {
             return false;
         }
-        let m = n_valid as f64;
-        let mean = vals.iter().sum::<f64>() / m;
+        let m_tot = numbin_100s as f64;
+        let m_val = n_valid as f64;
+        let mean = vals.iter().sum::<f64>() / m_tot;
         let nz_sq: f64 = vals.iter().map(|&v| (v - mean) * (v - mean)).sum();
-        let z_sq = ((n_valid - vals.len()) as f64) * mean * mean;
-        let sd = ((nz_sq + z_sq) / m).sqrt();
+        let z_sq = (n_valid.saturating_sub(vals.len()) as f64) * mean * mean;
+        let sd = ((nz_sq + z_sq) / m_val).sqrt();
         if sd <= 1e-15 {
             return false;
         }
@@ -959,19 +995,28 @@ pub fn generalized_clean_quad(
         Some(ivs) => crate::datasel::datasel_quad(&np.events, ivs),
         None => np.events,
     };
-    let sb = superbunchclean_quad(&ds, bunches, in_livetime, cfg);
-    let (hb_ev, hb_pexp) =
-        heavybunchclean_quad_with_exposure(&sb.events, bunches, lld_pi, &np.pixel_exposure, cfg);
-    let fp = flickpixclean_quad_with_gti(&hb_ev, &np.badpix_flags, &hb_pexp, gti, cfg);
-    let (mut singles, mut doubles) = eventsep_quad(&fp.events, cfg.double_time_sec);
-    if !sb.bti_intervals.is_empty() {
-        if let Some(ivs) = gti {
-            let updated_gti = crate::gtigen::subtract_intervals(ivs, &sb.bti_intervals);
-            let new_exp: f64 = updated_gti.iter().map(|&(a, b)| (b - a).max(0.0)).sum();
-            singles.exposure = new_exp;
-            doubles.exposure = new_exp;
+    let sb = superbunchclean_quad_with_gti(&ds, bunches, in_livetime, gti, cfg);
+    let updated_gti_storage: Option<Vec<(f64, f64)>> = gti.map(|ivs| {
+        if sb.bti_intervals.is_empty() {
+            ivs.to_vec()
+        } else {
+            crate::gtigen::subtract_intervals(ivs, &sb.bti_intervals)
         }
+    });
+    let mut sb_events = sb.events;
+    if let Some(ref u_gti) = updated_gti_storage {
+        sb_events.exposure = u_gti.iter().map(|&(a, b)| (b - a).max(0.0)).sum();
     }
+    let (hb_ev, hb_pexp) =
+        heavybunchclean_quad_with_exposure(&sb_events, bunches, lld_pi, &np.pixel_exposure, cfg);
+    let fp = flickpixclean_quad_with_gti(
+        &hb_ev,
+        &np.badpix_flags,
+        &hb_pexp,
+        updated_gti_storage.as_deref(),
+        cfg,
+    );
+    let (singles, doubles) = eventsep_quad(&fp.events, cfg.double_time_sec);
     GeneralizedCleanResult {
         single_events: singles,
         double_events: doubles,

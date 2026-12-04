@@ -68,8 +68,9 @@ pub use image::{
 pub use noiseclean::{
     eventsep_quad, flickpixclean_quad, flickpixclean_quad_with_gti, generalized_clean_quad,
     heavybunchclean_quad, heavybunchclean_quad_with_exposure, merge_split_bunches,
-    noisypixclean_quad, pix_threshold_fix, superbunchclean_quad, FlickPixCleanResult,
-    GeneralizedCleanResult, NoiseCleanConfig, NoisyPixCleanResult, SuperBunchCleanResult,
+    noisypixclean_quad, pix_threshold_fix, superbunchclean_quad, superbunchclean_quad_with_gti,
+    FlickPixCleanResult, GeneralizedCleanResult, NoiseCleanConfig, NoisyPixCleanResult,
+    SuperBunchCleanResult,
 };
 pub use pha2energy::{pha2energy_quad, temp_to_bin, EboundsTable, QuadGainOffset, QuadTempSeries};
 pub use pipeline::{

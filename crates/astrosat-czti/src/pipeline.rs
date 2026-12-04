@@ -30,8 +30,8 @@ use crate::fits_io::{
 };
 use crate::gaas::compute_quad_aspect;
 use crate::gtigen::{
-    generate_czti_gtis, intervals_from_mkf_mask, parse_mkf_threshold_text, parse_user_gti_text,
-    subtract_intervals, GtiGenConfig,
+    generate_czti_gtis, intervals_from_mkf_mask, normalize_intervals, parse_mkf_threshold_text,
+    parse_user_gti_text, subtract_intervals, GtiGenConfig,
 };
 use crate::image::{
     balanced_cross_correlation, balanced_cross_correlation_from_mask, combine_sky_images,
@@ -524,7 +524,11 @@ pub fn run_pipeline(config: &CztiPipelineConfig) -> Result<CztiPipelineSummary> 
         ncompat,
     ) = if config.entry_stage == 1 {
         let tct = CztiTct::from_fits(&config.tct_file)?;
-        let (m0_gtis, m0_bti) = read_czti_gtis(&config.l1_m0_file)?;
+        let (mut m0_gtis, m0_bti) = read_czti_gtis(&config.l1_m0_file)?;
+        m0_gtis.common = normalize_intervals(&m0_gtis.common);
+        for q_gti in &mut m0_gtis.quad {
+            *q_gti = normalize_intervals(q_gti);
+        }
 
         // Parallel decode across all 4 quadrants
         let decoded_m0: Vec<_> = (0..NUM_QUADS)
@@ -955,7 +959,7 @@ pub fn run_pipeline(config: &CztiPipelineConfig) -> Result<CztiPipelineSummary> 
             None
         };
 
-        let mut final_gtis = generate_czti_gtis(
+        let final_gtis = generate_czti_gtis(
             &mkf_gti,
             &m0_gtis.common,
             &m0_gtis.quad,
@@ -1111,11 +1115,16 @@ pub fn run_pipeline(config: &CztiPipelineConfig) -> Result<CztiPipelineSummary> 
             })
             .collect();
 
+        let gti_path = config.output_dir.join(format!("{prefix}.gti"));
+        write_gti_file(&gti_path, &meta, &final_gtis)?;
+        summary.gti_path = Some(gti_path);
+
+        let mut clean_gtis = final_gtis.clone();
         for (q, (cleaned, dbl_ev, lv, bp_flags, pexp, sb_btis)) in
             stage2_per_quad.into_iter().enumerate()
         {
             if !sb_btis.is_empty() {
-                final_gtis.quad[q] = subtract_intervals(&final_gtis.quad[q], &sb_btis);
+                clean_gtis.quad[q] = subtract_intervals(&clean_gtis.quad[q], &sb_btis);
             }
             summary.stage2_clean_events[q] = cleaned.len();
             summary.quad_exposures_sec[q] = cleaned.exposure;
@@ -1125,10 +1134,6 @@ pub fn run_pipeline(config: &CztiPipelineConfig) -> Result<CztiPipelineSummary> 
             clean_quads.push(cleaned);
             double_quads.push(dbl_ev);
         }
-
-        let gti_path = config.output_dir.join(format!("{prefix}.gti"));
-        write_gti_file(&gti_path, &meta, &final_gtis)?;
-        summary.gti_path = Some(gti_path);
 
         let mut cq_it = clean_quads.into_iter();
         let clean_quads_arr: [QuadEvents; NUM_QUADS] = [
@@ -1164,7 +1169,7 @@ pub fn run_pipeline(config: &CztiPipelineConfig) -> Result<CztiPipelineSummary> 
             &combined_veto,
             &combined_ssm,
             &combined_temp,
-            &final_gtis,
+            &clean_gtis,
             &EventFileWriteOpts {
                 gti_type: Some(config.gti_type),
                 ncompat,
@@ -1194,7 +1199,7 @@ pub fn run_pipeline(config: &CztiPipelineConfig) -> Result<CztiPipelineSummary> 
                 &combined_veto,
                 &combined_ssm,
                 &combined_temp,
-                &final_gtis,
+                &clean_gtis,
                 &EventFileWriteOpts {
                     gti_type: Some(config.gti_type),
                     ncompat,
@@ -1208,7 +1213,7 @@ pub fn run_pipeline(config: &CztiPipelineConfig) -> Result<CztiPipelineSummary> 
         }
 
         (
-            final_gtis,
+            clean_gtis,
             aspects,
             final_badpix,
             final_pix_exp,
