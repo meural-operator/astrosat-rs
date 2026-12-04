@@ -375,6 +375,42 @@ pub fn validate_fov(tx_deg: f64, ty_deg: f64) -> Result<()> {
     Ok(())
 }
 
+/// Select attitude `(tx_deg, ty_deg)` samples falling inside the active GTI intervals.
+///
+/// Matches Legacy `cztbindata.cpp:1080` (`mkf_time[i] > gti.tstart && mkf_time[i] < gti.tstop`) by
+/// preferring strict interior timestamps first, with an inclusive `>= / <=` fallback only when the
+/// strict selection yields no samples (e.g., short synthetic GTIs whose boundary equals the MKF
+/// sample timestamps). When `qgti` is empty, all samples in `att_tx_ty` are returned.
+pub fn select_gti_avg_tx_ty(
+    att_t: &[f64],
+    att_tx_ty: &[(f64, f64)],
+    qgti: &[(f64, f64)],
+) -> Vec<(f64, f64)> {
+    let n = att_t.len().min(att_tx_ty.len());
+    if qgti.is_empty() {
+        return att_tx_ty[..n].to_vec();
+    }
+    let strict: Vec<(f64, f64)> = (0..n)
+        .filter_map(|i| {
+            let t = att_t[i];
+            qgti.iter()
+                .any(|&(a, b)| t > a && t < b)
+                .then_some(att_tx_ty[i])
+        })
+        .collect();
+    if !strict.is_empty() {
+        return strict;
+    }
+    (0..n)
+        .filter_map(|i| {
+            let t = att_t[i];
+            qgti.iter()
+                .any(|&(a, b)| t >= a && t <= b)
+                .then_some(att_tx_ty[i])
+        })
+        .collect()
+}
+
 /// Detect whether camera angles `(avg_tx_deg, avg_ty_deg)` or ray-traced `open_frac` /
 /// `renorm_weights` hit the geometric collimator zero-weight cutoff (`4.89° < |tx|, |ty| <= 5.8°`,
 /// or all-zero `open_frac`), or whether `renorm_weights` collapsed to all-zero on-axis due to

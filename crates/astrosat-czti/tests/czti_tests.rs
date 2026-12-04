@@ -2553,3 +2553,85 @@ fn noisypixclean_marks_caldb_noisy_with_low_counts_as_dead() {
     );
     assert_eq!(res.pixel_exposure[0], 0.0);
 }
+
+#[test]
+fn bindata_select_gti_avg_tx_ty_uses_strict_interior_with_inclusive_fallback() {
+    let att_t = [10.0, 11.0, 12.0, 13.0, 14.0];
+    let att_tx_ty = [(0.1, 0.0), (1.0, 0.2), (1.0, 0.2), (1.0, 0.2), (0.9, 0.0)];
+    let gti = [(10.0, 14.0)];
+    let strict = select_gti_avg_tx_ty(&att_t, &att_tx_ty, &gti);
+    assert_eq!(strict, vec![(1.0, 0.2), (1.0, 0.2), (1.0, 0.2)]);
+
+    let boundary_only_t = [10.0, 14.0];
+    let boundary_only_tx_ty = [(0.2, 0.1), (0.4, 0.3)];
+    let fallback = select_gti_avg_tx_ty(&boundary_only_t, &boundary_only_tx_ty, &gti);
+    assert_eq!(fallback, boundary_only_tx_ty);
+}
+
+#[test]
+fn heavybunchclean_default_matches_v301_skips_small_bunches() {
+    assert_eq!(NoiseCleanConfig::default().small_bunch_time_det, 0.0);
+
+    let (dx, dy) = detid_pixid_to_detxy(0, 0, 10);
+    let mut ev = QuadEvents::new(0);
+    ev.tstart = 100.0;
+    ev.tstop = 200.0;
+    ev.exposure = 100.0;
+    // Event right after small bunch at t=110.0 (+0.0005s), and event right after heavy bunch at t=150.0 (+0.001s)
+    for t in [110.0005, 150.001] {
+        ev.time.push(t);
+        ev.cztseccnt.push(t);
+        ev.cztntick.push(0);
+        ev.pha.push(200);
+        ev.detid.push(0);
+        ev.pixid.push(10);
+        ev.detx.push(dx);
+        ev.dety.push(dy);
+        ev.veto.push(0);
+        ev.alpha.push(0);
+        ev.pi.push(100);
+        ev.energy.push(55.0);
+    }
+
+    let mut bunches = BunchTable::new(0);
+    // Small bunch (size=5) at 110.0, heavy bunch (size=20) at 150.0
+    for (t, sz) in [(110.0, 5u8), (150.0, 20u8)] {
+        bunches.time.push(t);
+        bunches.time_dfs.push(0);
+        bunches.time_dsl.push(0);
+        bunches.num_event.push(sz);
+        bunches.detid_fevt.push(0);
+        bunches.detid1.push(0);
+    }
+
+    let lld = vec![0i16; PIXELS_PER_QUAD];
+    let in_exp = vec![1.0f64; PIXELS_PER_QUAD];
+
+    let (ev_def, exp_def) = heavybunchclean_quad_with_exposure(
+        &ev,
+        &bunches,
+        &lld,
+        &in_exp,
+        &NoiseCleanConfig::default(),
+    );
+    assert_eq!(
+        ev_def.time,
+        vec![110.0005],
+        "default must keep post-small-bunch event and reject post-heavy-bunch event"
+    );
+    let expected_heavy_loss = 0.005 / 100.0;
+    assert!((exp_def[10] - (1.0 - expected_heavy_loss)).abs() < 1e-12);
+
+    let opt_in_cfg = NoiseCleanConfig {
+        small_bunch_time_det: 0.001,
+        ..Default::default()
+    };
+    let (ev_opt, exp_opt) =
+        heavybunchclean_quad_with_exposure(&ev, &bunches, &lld, &in_exp, &opt_in_cfg);
+    assert!(
+        ev_opt.is_empty(),
+        "explicit small_bunch_time_det=0.001 must reject both events"
+    );
+    let expected_both_loss = (0.005 + 0.001) / 100.0;
+    assert!((exp_opt[10] - (1.0 - expected_both_loss)).abs() < 1e-12);
+}

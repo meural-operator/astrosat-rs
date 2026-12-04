@@ -15,13 +15,13 @@
 | **3-OS GitHub Actions CI (`2940be8`)** | **PASS (3/3)** | `ubuntu-latest` (1m45s), `windows-latest` (5m0s), `macos-latest` (2m58s) all green (`fmt`, `clippy -D warnings`, `doc`, `test`, `audit`, `bench`) |
 | **Target #1: Swift J1658.2-4242 (BH XRB, 5 orbits)** | **PASS** | `10.05 s` total for 3 units + 27.7M events (**22.4×–30.6×** faster than `laxpcl1.e`); spectrum `r ≥ 0.999999986`; **5/5** OGIP spectral fits within `0.004%–0.034%` $\Gamma$ & `0.002%–0.008%` flux |
 | **Target #2: Mrk 421 LAXPC (`9000002650`, 81.4% bkg)** | **PASS** | LXP20 Std (`0.93 s`, **5.0×**) & Layer-1 `nul=-2` (`0.63 s`, **3.4×**); `r ≥ 0.9999983`; `0.0085%–0.0153%` $\Gamma$ & `0.0066%–0.0549%` flux (`4–20 keV`); `fitsverify 8/8 0e/0w` |
-| **Target #2b: Mrk 421 CZTI (`9000001852`, 85.5 ks, 73.2M evt)** | **PASS** | `68.21 s` Def (`>26×`, legacy `cztpixclean` timed out `>1800 s`) & `71.18 s` Gen v3.0 (**`11.25×`** vs. RAM `800.80 s`); 5/5 GTIs `0.0 s` diff; Def `Q0123` `0.0265σ`; Gen `Q0123` grouped `20–200 keV` `max 0.605σ` / `med 0.190σ`; **`28/28` `fitsverify` + `validate --strict` (`0e/0w`)** |
-| **Target #3: GX 339-4 LAXPC (`9000004222`, Mar 2021)** | **PASS** | Post-day-1985 gain offset `-0.5065 keV`; LXP20 Std (`0.68 s`, **5.7×**) & Layer-1 `nul=-2` (`0.56 s`, **5.9×**); `0.0054%–0.0394%` $\Gamma$ & `0.0852%–0.1001%` flux; `fitsverify 8/8 0e/0w` |
+| **Target #2b: Mrk 421 CZTI (`9000001852`, 85.5 ks, 73.2M evt)** | **PASS** | `68.21 s` Def (`>26×`, legacy `cztpixclean` timed out `>1800 s`) & `73.88 s` Gen v3.0 (**`10.84×`** vs. RAM `800.80 s`); 5/5 GTIs `0.0 s` diff; Def `Q0123` `0.0265σ`; Gen `Q0123` RSP `<= 0.029%`, `20–100 keV` `+0.039σ`, `30–150 keV` `+0.024σ`; **`28/28` `fitsverify` + `validate --strict` (`0e/0w`)** |
+| **Target #3: GX 339-4 LAXPC + CZTI (`9000004222`, Mar 2021)** | **PASS** | **LAXPC:** LXP20 Std (`0.68 s`, **5.7×**) & Layer-1 (`0.56 s`, **5.9×**), `0.005%–0.039%` $\Gamma$, `fitsverify 8/8 0e/0w`. **CZTI:** `33.00 s` Def & `33.94 s` Gen v3.0 (**`8.39×`** vs. RAM `284.81 s`); 5/5 GTIs `0.0 s`; Def `Q0123` `0.0001%` $\Gamma$ & `0.0018%` flux (`20–100`/`30–150 keV`); Gen `Q0123` `+0.257σ`/`+0.258σ`; **`28/28` `fitsverify` + `validate --strict` (`0e/0w`)** |
 | **Swift J1658.2-4242 Type-C QPO (LXP10 & LXP20)** | **PASS** | Exact **`1.5625 Hz`** peak match (`0.0000 Hz` diff), Leahy power `14.57`/`14.76` (`≤ 0.08%`), frac. RMS `12.64%`/`14.07%` (reproduces Jithesh et al. 2019, ApJ 887, 101) |
 | **Swift J1658.2-4242 Barycentering (`DE405`)** | **PASS** | **`29.80 ns` max (`1` IEEE-754 `f64` ULP)**, `21.58 ns` RMS vs. `as1bary` on official smooth `aux1/*.orb` at `(254.5020°, −42.7183°)` |
 | **Swift J1658.2-4242 `fitsverify 4.22`** | **PASS (12/12)** | `0` warnings, `0` errors across all 12 FITS outputs (including 27.7M-row `level2.event.fits` & DE405-barycentered `lxp2level2.evn`); `astrosat validate --strict` `rc=0` |
 | **Crab Baseline Spectral-Fit Parity (CZTI + LAXPC)** | **PASS** | CZTI `9000000406` Default Q0–Q3 + `cztaddspec`: **`0.000%–0.020%`** $\Gamma$, **`0.000%–0.024%`** flux (`5/5`); Gen v3.0: `5/5` GTIs `0.0 s`, `badpix 0/0/0/0`, `20–100 keV` `-0.66σ..-0.12σ`; LAXPC `9000000252` LXP10/20: **`0.000%–0.001%`** $\Gamma$, **`0.001%–0.003%`** flux (`2/2`); CZTI `9000002432` (2018): **`0.000%–0.348%`** $\Gamma$, **`0.003%–0.208%`** flux |
-| **Remaining Targets (GX 339-4 CZTI & Cen X-3)** | **QUEUED** | GX 339-4 `9000004222` (CZTI L1) & Cen X-3 `9000000954` (Accreting Pulsar LAXPC + CZTI) ready for download |
+| **Remaining Target (Cen X-3)** | **QUEUED** | Cen X-3 `9000000954` (Accreting X-Ray Pulsar LAXPC + CZTI) ready for download |
 
 ### Real Archival-Data Bugs & Legacy Nuances Uncovered
 1. **Fixed in `astrosat-czti` (`crates/astrosat-czti/src/pipeline.rs` & `fits_io.rs`) — Stage-3 Resume `GAINCOR` Fallback:**  
@@ -41,6 +41,10 @@
    - `cztheavybunchclean.c:799`: Compares detector ID `bundet_small[i]` (`0..15`) instead of `buntime_small[i]` against `[tstart - 1.0, tstop]`, skipping the documented `smallbunchtimedet = 0.001 s` cut (`~0.75%` DPI counts) and shifting the sequential Wichmann-Hill PRNG stream in `cztevtencor` (`±1` sub-bin channel dither cancelling to `<=0.67σ` in grouped XSPEC bins).
    - `cztflickpixclean.c:806`: Unconditionally updates `tempind1` during `10 s` burst window scans.
    - Legacy `cztpixclean` (Default Stage 2) timed out `>1800 s` even in RAM `tmpfs` on 73.2M events, and `cztimage` (`balcc` & `fft`) crashed with `SIGSEGV` (`rc=-11`) / `SIGILL` (`rc=132`) on `9000001852` DPI right after `Oversampling DPI`, whereas `astrosat-rs` completed both cleanly in `~70 s`.
+7. **Fixed in `astrosat-czti` (`crates/astrosat-czti/src/bindata.rs`, `noiseclean.rs`, `pipeline.rs`, `lib.rs`) & Upstream `CZTI v3.0.1` Defects Caught on 2021 *GX 339-4* (`9000004222`, Q3 `31.0M` events):**
+   - *Strict MKF-in-GTI attitude selection (`bindata.rs::select_gti_avg_tx_ty`, `pipeline.rs`):* Legacy `cztbindata.cpp:1080` selects MKF attitude samples inside GTI using strict interior bounds (`mkf_time > gti.tstart && mkf_time < gti.tstop`). Inclusive `>= / <=` included GTI-boundary integer-second MKF rows (438 rows on Q0 of `9000004222`), shifting `THETAX/THETAY` by `0.0002° / 0.0007°` and moving `Q0123` spectral flux by `0.73%–0.79%`. Switching to strict interior selection (with inclusive fallback only for boundary-only synthetic GTIs) brought `THETAX/THETAY` within `-2.0e-6° / +4.8e-7°` and cut `Q0123` Default `powerlaw` `30–150` / `20–100 keV` parity to **`0.00010%` / `0.00002%` $\Gamma$** and **`0.00176%` / `0.00181%` flux**.
+   - *`cztheavybunchclean` `CZTI v3.0.1` small-bunch parity (`noiseclean.rs`):* Upstream `cztheavybunchclean.c:799` compares `bundet_small[i]` (`unsigned char`) against `tstart..tstop`, permanently disabling small-bunch (`< 15` events) deadtime in `CZTI v3.0.1`. Applying `0.001 s` deadtime across 1.56M–2.33M full-orbit small bunches in noisy 2021 orbit `29379` (where ~90% of bunches lie outside GTI while deadtime divides by GTI-only `EXPOSURE`) previously lowered Generalized `EXPOSURE` / RSP effective area by **`7.67%–12.99%`** on `9000004222` (and `1.51%–1.76%` on `9000001852`), biasing Generalized flux high by `+8.53%`. Setting `NoiseCleanConfig::default().small_bunch_time_det = 0.0` (matching `CZTI v3.0.1`, while preserving `small_bunch_time_det > 0` as opt-in and bounding bunch scans to `(tstart - 1.0, tstop)`) reduced RSP effective-area deltas to **`+0.007%..-0.317%`** on `9000004222` and **`-0.0026%..-0.0289%`** on `9000001852`.
+   - *Upstream `cztbindata.cpp:1691` silent `.lc` skip (`9000004222` Q3 Generalized):* When `fr_startbin < 0` occurs on Q3, legacy `cztbindata.cpp:1691` executes `break;` out of the quadrant loop before calling `write_lc_file` (`line 1790`), silently omitting `*_Q3.lc` while returning exit code `0`. `astrosat-rs` generates all four quadrant light curves cleanly (`fitsverify 4.22` PASS).
 
 ---
 
@@ -111,7 +115,7 @@ All comparisons use identical CALDBs (`CZTI CALDB 20221209` vs. compiled `CZTI v
 | **LXP20 Layer-1 `nul=-2`** (`lx20cshm01L1v1.0.rmf`) | `0.63 s` / `2.13 s` | **3.4×** | `827.71 / 825.35 s` | `0.9999986` | `2.5573` / `2.5569` | **`0.0153%`** (`0.015σ`) | **`0.0066%`** | **8/8 `0e/0w`** |
 
 ### 4.2 Deep Archival CZTI Test — *Mrk 421* CZTI (`T01_218T01_9000001852`, Jan 2018, 85.5 ks, 73.2M Events)
-- **Performance:** `astrosat-rs` finished end-to-end in **`68.21 s`** (Default, `+0.18 s` `addspec`) and **`71.18 s`** (Generalized v3.0, `+0.20 s` `addspec`) vs. **`800.80 s`** for compiled `CZTI v3.0.1` running inside RAM `tmpfs` (**`11.25×` speedup**); legacy `cztpixclean` (Default) timed out `>1800 s`.
+- **Performance:** `astrosat-rs` finished end-to-end in **`68.21 s`** (Default, `+0.18 s` `addspec`) and **`73.88 s`** (Generalized v3.0, `+0.16 s` `addspec`) vs. **`800.80 s`** for compiled `CZTI v3.0.1` running inside RAM `tmpfs` (**`10.84×` speedup**); legacy `cztpixclean` (Default) timed out `>1800 s`.
 - **FITS Validation:** NASA `fitsverify 4.22` **`28/28` PASS** and `astrosat validate --strict` **`28/28` PASS** (`0` errors, `0` warnings) in both Default and Generalized modes.
 - **Default Mode Parity (Stage-1 / `gtigen` / Stage-3 & `Q0123`):**
   - All 5 GTI extensions (`GTI`, `Q0–Q3_GTI`): **`1108 / 684 / 755 / 671 / 966` rows**, **`0.0 s` diff (`0.0000%` exact)**.
@@ -119,22 +123,32 @@ All comparisons use identical CALDBs (`CZTI CALDB 20221209` vs. compiled `CZTI v
   - Co-added `Q0123`: `max_chan_nsigma = 0.0265σ`, `RSP r = 1.000000`, `20–100 keV` `0.1053` vs `0.1052 c/s`, `30–150 keV` `0.1002` vs `0.1002 c/s`.
 - **Generalized v3.0 End-to-End Parity (`9000001852` + Crab `9000000406` Regression):**
 
-| Quad / Product | Badpix Diff | Livetime Diff | DPI Corr / Sum Diff | Grouped XSPEC `20–200 keV` Max / Med | `20–100 keV` Diff | `30–150 keV` Diff | `RSP` / `LC` Corr |
+| Quad / Product | Badpix Diff | Livetime Diff | DPI Corr / Sum Diff | RSP Area Diff | Grouped XSPEC `20–200 keV` Max / Med | `20–100 keV` Diff | `30–150 keV` Diff |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Q0** | `0` (`1140`/`1140`) | `-0.187%` | `0.999927` / `-0.943%` | `0.674σ` / `0.181σ` (26 bins) | `-0.296σ` | `-0.345σ` | `1.000000` / `1.0` |
-| **Q1** | `2` (`1009`/`1007`) | `-0.168%` | `0.997767` / `-0.967%` | `0.608σ` / `0.212σ` (10 bins) | `-0.264σ` | `-0.284σ` | `1.000000` / `1.0` |
-| **Q2** | `0` (`1318`/`1318`) | `-0.154%` | `0.999938` / `-0.946%` | `0.545σ` / `0.163σ` (10 bins) | `-0.124σ` | `-0.296σ` | `1.000000` / `1.0` |
-| **Q3** | `3` (`1748`/`1748`) | `-0.115%` | `0.999947` / `-0.900%` | `0.401σ` / `0.164σ` (10 bins) | `-0.020σ` | `+0.223σ` | `1.000000` / `1.0` |
-| **`Q0123` (`addspec`)** | — | `-0.158%` (exp) | — | **`0.605σ` / `0.190σ`** (20 bins) | **`-0.339σ`** | **`-0.358σ`** | `1.000000` (`RSP`) |
-| **Crab `9000000406` Gen** (`6.97 s`) | `0/0/0/0` | `-0.23% .. -0.06%` | — | `1.60σ–1.91σ` / `0.32σ–0.37σ` (104/q) | `-0.66σ .. -0.12σ` | `-0.50σ .. -0.06σ` | `>= 0.999998` |
+| **Q0** | `0` (`1140`/`1140`) | `-0.187%` | `0.999969` / `-0.061%` | **`-0.0026%`** | `0.634σ` / `0.229σ` (26 bins) | `-0.080σ` | `-0.208σ` |
+| **Q1** | `1` (`1008`/`1007`) | `-0.168%` | `0.999441` / `-0.076%` | **`-0.0173%`** | `0.343σ` / `0.204σ` (10 bins) | `+0.020σ` | `+0.096σ` |
+| **Q2** | `0` (`1318`/`1318`) | `-0.154%` | `0.999973` / `-0.075%` | **`-0.0026%`** | `0.573σ` / `0.122σ` (10 bins) | `+0.264σ` | `+0.169σ` |
+| **Q3** | `2` (`1748`/`1748`) | `-0.115%` | `0.999979` / `-0.060%` | **`-0.0289%`** | `0.334σ` / `0.135σ` (10 bins) | `-0.200σ` | `-0.086σ` |
+| **`Q0123` (`addspec`)** | — | `-0.158%` (exp) | — | — | **`0.668σ` / `0.171σ`** (20 bins) | **`+0.039σ`** | **`+0.024σ`** |
+| **Crab `9000000406` Gen** (`6.97 s`) | `0/0/0/0` | `-0.23% .. -0.06%` | — | — | `1.60σ–1.91σ` / `0.32σ–0.37σ` (104/q) | `-0.66σ .. -0.12σ` | `-0.50σ .. -0.06σ` |
 
-### 4.3 Late-Epoch Post-Day-1985 Black Hole XRB — *GX 339-4* LAXPC (`9000004222`, Mar 2021, Orbit `29379`)
-- **Dataset:** Public ISSDC Level-1 (Mission Day `1985.05`, LXP20 recommended gain offset `-0.5065 keV`, Mar 2021 background epoch).
+### 4.3 Late-Epoch Post-Day-1985 Black Hole XRB — *GX 339-4* LAXPC + CZTI (`T03_280T01_9000004222`, Mar 2021, Orbit `29379`)
+- **LAXPC20 Dataset:** Public ISSDC Level-1 (Mission Day `1985.05`, LXP20 recommended gain offset `-0.5065 keV`, Mar 2021 background epoch).
 
 | Mode & RMF | Wall Time (Rust / Legacy) | Speedup | Exposure (Rust / Legacy) | Spectrum $r$ | $\Gamma$ (Rust / Legacy) | $\|\Delta\Gamma\|/\Gamma$ ($|\Delta\Gamma|/\sigma$) | Flux Diff | `fitsverify 4.22` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **LXP20 Std** (`lx20cshm05v1.0.rmf`, `4–30 keV`) | `0.68 s` / `3.85 s` | **5.7×** | `607.00 / 603.00 s` | `0.9999996` | `1.6793` / `1.6800` | **`0.0394%`** (`0.084σ`) | **`0.0852%`** | **8/8 `0e/0w`** |
 | **LXP20 Layer-1 `nul=-2`** (`lx20cshm05L1v1.0.rmf`, `4–20 keV`) | `0.56 s` / `3.28 s` | **5.9×** | `607.00 / 603.00 s` | `0.9999998` | `1.7638` / `1.7639` | **`0.0054%`** (`0.008σ`) | **`0.1001%`** | **8/8 `0e/0w`** |
+
+- **CZTI Dataset (`70.60M` L1 events, noisy `Q3` `31.02M` events, `RA_OBJ = 255.7543°`, `Dec_OBJ = −48.60403°`):**
+  - **Performance & Compliance:** `astrosat-rs` finished end-to-end in **`33.00 s`** (Default, `+0.22 s` `addspec`) and **`33.94 s`** (Generalized v3.0, `+0.25 s` `addspec`) vs. **`284.81 s`** for compiled `CZTI v3.0.1` Generalized in RAM `tmpfs` (**`8.39×` speedup**). Legacy `cztpixclean` (Default) timed out at `600 s`; legacy `cztimage` (`balcc`) crashed with `SIGSEGV` (`rc=-11`) on both modes while `astrosat-rs` produced all 4 `balcc` images cleanly. Both Default (**`28/28` PASS**) and Generalized (**`28/28` PASS**) passed NASA `fitsverify 4.22` (`0` errors, `0` warnings) and `astrosat validate --strict`.
+  - **Default Mode (`gtigen` exact + Stage-3 on `rust_default` clean events):**
+    - Stage-1 `bc`: `5,720,783 / 6,882,812 / 7,406,829 / 22,735,724` (**`0` event diff**). All 5 GTIs: `242 / 248 / 251 / 257 / 242` rows, **`0.0 s` diff (`0.0000%`)**.
+    - `Q0..Q3` Stage-3: `THETAX/THETAY` within **`-2.0e-6° / +4.8e-7°`**, `DPI r = 0.999984–1.000000`, `RSP area diff = -0.0010%..-0.0027%` (`r = 1.00000000`), `PHA max_chan_nsigma = 0.0000σ`, `grouped_20_200 max = 0.0000σ`, `LC r = 0.9999999999999` (`max_nsigma <= 2.4e-6σ`, `Q3` included cleanly whereas legacy `cztbindata.cpp:1691` silently skipped `Q3.lc`).
+    - Co-added `Q0123` (`addspec`): `10,466.72 s` vs `10,466.73 s`; `powerlaw 30–150 keV`: $\Gamma = 2.021537$ vs $2.021535$ (**`0.00010%`, `9.1e-6σ`**), flux **`0.00176%`** (`2.119e-9 cgs`); `powerlaw 20–100 keV`: $\Gamma = 1.972856$ vs $1.972856$ (**`0.00002%`, `2.6e-6σ`**), flux **`0.00181%`** (`2.135e-9 cgs`); `cutoffpl 30–150 keV`: $\Gamma$ **`0.00031%`**, flux **`0.00177%`**.
+  - **Generalized v3.0 End-to-End Parity:**
+    - `Q0..Q3` badpix diff: **`1 / 0 / 0 / 0`** (`1128 / 1007 / 1325 / 1746`); livetime diff `-0.140%..-0.077%`; clean events `-0.103%..-0.119%`; `DPI r = 0.99957–0.99968` (`-0.058%..-0.110%`); `RSP r >= 0.9999994` (`area diff = +0.0074%, +0.0269%, -0.3170%, -0.1924%`); `10 s` `LC r = 1.0` (`max_nsigma = 0.0`, `Q0..Q2`; legacy silently skipped `Q3.lc`).
+    - Co-added `Q0123` (`10,322.42 s` vs `10,335.36 s`): `20–100 keV` `1.2031` vs `1.1763 c/s` (**`+0.257σ`**), `30–150 keV` `0.9744` vs `0.9447 c/s` (**`+0.258σ`**), grouped `20–200 keV` (`101` bins) `med 0.321σ` / `max 2.310σ`; `powerlaw 30–150 keV` $\Gamma = 2.254 \pm 0.280$ vs $2.277 \pm 0.290$ (**`1.05%`, `0.083σ`**); `powerlaw 20–100 keV` $\Gamma = 2.217 \pm 0.198$ vs $2.194 \pm 0.202$ (**`1.06%`, `0.117σ`**).
 
 ---
 
@@ -146,6 +160,6 @@ Official raw AstroSat Level-1 archives beyond IUCAA ASSC sample bundles require 
 | :-: | :--- | :--- | :--- | :--- |
 | **1** | Multi-Orbit BH XRB (Post-Day-550) | `T02_004T01_9000001910` (*Swift J1658.2-4242*) | Feb 2018, 5 orbits, LAXPC 10/20/30 | **COMPLETE** (Section 2) |
 | **2** | Faint Background-Dominated AGN | `A05_015T01_9000002650` (LAXPC) & `T01_218T01_9000001852` (CZTI) (*Mrk 421*) | 2018–2019, LAXPC20 + CZTI | **COMPLETE** (Section 4.1–4.2) |
-| **3** | Late-Epoch 2021+ BH XRB / Crowded Field | `9000004222` (*GX 339-4*) | Mar 2021, LAXPC20 + CZTI | **LAXPC COMPLETE** (Section 4.3); **CZTI READY** |
-| **4** | Off-Axis Source / Public CZTI GRB | Any CZTI pointing with `2°–3.5°` offset, or `T03_255T01_9000003922` (*SGR J1830-0645*) | 2020+, CZTI | **READY** |
-| **5** | Accreting Binary X-Ray Pulsar | `9000000954` (*Cen X-3*) | 2017, LAXPC + CZTI | **READY** |
+| **3** | Late-Epoch 2021+ BH XRB / Crowded Field | `T03_280T01_9000004222` (*GX 339-4*) | Mar 2021, LAXPC20 + CZTI | **COMPLETE** (Section 4.3) |
+| **4** | Off-Axis Source / Public CZTI GRB | Any CZTI pointing with `2°–3.5°` offset, or `T03_255T01_9000003922` (*SGR J1830-0645*) | 2020+, CZTI | **READY** (note: `9000004222` primary UVIT1 offset already exercises `+0.189°` off-axis coding) |
+| **5** | Accreting Binary X-Ray Pulsar | `9000000954` (*Cen X-3*) | 2017, LAXPC + CZTI | **QUEUED NEXT** |

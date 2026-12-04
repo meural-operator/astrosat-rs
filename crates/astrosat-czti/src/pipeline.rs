@@ -1441,20 +1441,15 @@ pub fn run_pipeline(config: &CztiPipelineConfig) -> Result<CztiPipelineSummary> 
             GtiType::Common => &final_gtis.common,
             GtiType::Quad => &final_gtis.quad[q],
         };
+        let gtisel_tx_ty = crate::bindata::select_gti_avg_tx_ty(&att_t, &att_tx_ty, qgti);
         let mut sum_tx = 0.0f64;
         let mut sum_ty = 0.0f64;
-        let mut gtisel_tx_ty: Vec<(f64, f64)> = Vec::new();
-        for (i, &t) in att_t.iter().enumerate() {
-            let in_g = qgti.is_empty() || qgti.iter().any(|&(a, b)| t >= a && t <= b);
-            if in_g {
-                let (tx, ty) = att_tx_ty[i];
-                if config.bindata.mask_weight || config.bindata.gen_resp {
-                    validate_fov(tx, ty)?;
-                }
-                sum_tx += tx;
-                sum_ty += ty;
-                gtisel_tx_ty.push((tx, ty));
+        for &(tx, ty) in &gtisel_tx_ty {
+            if config.bindata.mask_weight || config.bindata.gen_resp {
+                validate_fov(tx, ty)?;
             }
+            sum_tx += tx;
+            sum_ty += ty;
         }
         let (avg_tx, avg_ty) = if !gtisel_tx_ty.is_empty() {
             (

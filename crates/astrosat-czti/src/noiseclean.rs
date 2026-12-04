@@ -31,7 +31,9 @@ pub struct NoiseCleanConfig {
     pub heavy_bunch_time_det: f64,
     /// Energy margin above module LLD (keV) for heavy-bunch tail rejection (default: `10.0` keV).
     pub module_lld_threshold_kev: f32,
-    /// Post-small-bunch window (seconds) for events in affected module (default: `0.001` s).
+    /// Post-small-bunch window (seconds) for events in affected module (default: `0.0` for
+    /// `CZTI v3.0.1` parity, where an upstream typo in `cztheavybunchclean.c:799` leaves small
+    /// bunches disabled; set e.g. `0.001` to opt into small-bunch cleaning).
     pub small_bunch_time_det: f64,
 
     // cztflickpixclean
@@ -64,7 +66,7 @@ impl Default for NoiseCleanConfig {
             heavy_bunch_time: 0.25,
             heavy_bunch_time_det: 0.005,
             module_lld_threshold_kev: 10.0,
-            small_bunch_time_det: 0.001,
+            small_bunch_time_det: 0.0,
             flicker_time_bin_sec: 100.0,
             flicker_sigma: 6.0,
             flicker_num_times: 2,
@@ -506,14 +508,21 @@ pub fn heavybunchclean_quad_with_exposure(
     let mut pix_loss = vec![0.0f64; QUAD_DIM * QUAD_DIM];
     let mut pix_btistop_prev = vec![0.0f64; QUAD_DIM * QUAD_DIM];
 
+    let check_span = events.tstop > events.tstart;
     for (t_end, bsize, rep_det) in merged {
+        if check_span && (t_end <= events.tstart - 1.0 || t_end >= events.tstop) {
+            continue;
+        }
+        let is_heavy = bsize >= cfg.heavy_bunch_size;
+        if !is_heavy && cfg.small_bunch_time_det <= 0.0 {
+            continue;
+        }
         let (cx, cy) = detid_pixid_to_detxy(qid, rep_det, 119);
         let detx_min = cx.saturating_sub(12) as usize;
         let detx_max = ((cx as usize) + 13).min(QUAD_DIM - 1);
         let dety_min = cy.saturating_sub(12) as usize;
         let dety_max = ((cy as usize) + 13).min(QUAD_DIM - 1);
 
-        let is_heavy = bsize >= cfg.heavy_bunch_size;
         let box_dt = if is_heavy {
             cfg.heavy_bunch_time_det
         } else {
@@ -521,16 +530,18 @@ pub fn heavybunchclean_quad_with_exposure(
         };
 
         // Update per-pixel exposure loss inside the 25x26 box
-        for x in detx_min..=detx_max {
-            for y in dety_min..=dety_max {
-                let p = x * QUAD_DIM + y;
-                let new_stop = t_end + box_dt;
-                if pix_btistop_prev[p] < t_end {
-                    pix_loss[p] += box_dt;
-                    pix_btistop_prev[p] = new_stop;
-                } else if new_stop > pix_btistop_prev[p] {
-                    pix_loss[p] += new_stop - pix_btistop_prev[p];
-                    pix_btistop_prev[p] = new_stop;
+        if box_dt > 0.0 {
+            for x in detx_min..=detx_max {
+                for y in dety_min..=dety_max {
+                    let p = x * QUAD_DIM + y;
+                    let new_stop = t_end + box_dt;
+                    if pix_btistop_prev[p] < t_end {
+                        pix_loss[p] += box_dt;
+                        pix_btistop_prev[p] = new_stop;
+                    } else if new_stop > pix_btistop_prev[p] {
+                        pix_loss[p] += new_stop - pix_btistop_prev[p];
+                        pix_btistop_prev[p] = new_stop;
+                    }
                 }
             }
         }

@@ -31,9 +31,9 @@ pub use bindata::{
     check_collimator_zero_weight_cutoff, combine_lightcurves, combine_responses, combine_spectra,
     compute_5x5_avg_open_frac, compute_spectrum_quality_and_grouping, generate_quad_response,
     quat_to_rpy, radec_to_czti_tx_ty, raytrace_quad_shadow, raytrace_quad_shadow_simple,
-    roll_rot_to_rpy, ta_mask_transmission, validate_fov, BinDataConfig, BinDataOutputType,
-    CztiLightCurve, CztiResponse, CztiSpectrum, QuadRspCaldb, RenormalizedMaskWeights,
-    ADDITIONAL_LLD,
+    roll_rot_to_rpy, select_gti_avg_tx_ty, ta_mask_transmission, validate_fov, BinDataConfig,
+    BinDataOutputType, CztiLightCurve, CztiResponse, CztiSpectrum, QuadRspCaldb,
+    RenormalizedMaskWeights, ADDITIONAL_LLD,
 };
 pub use bunchclean::{
     apply_gti_to_livetime, bunchclean_quad, re_update_livetime, update_livetime, BunchCleanConfig,
