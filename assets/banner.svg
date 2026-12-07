@@ -63,7 +63,7 @@
     <text x="472.0" y="447.5" text-anchor="middle" class="pill-txt">Barycentric Timing</text>
 
     <rect x="92" y="482" width="224" height="44" rx="22" fill="#121C30" stroke="#3D5173" stroke-width="1.3"/>
-    <text x="204.0" y="509.5" text-anchor="middle" class="pill-txt">Zero-Patch Binary</text>
+    <text x="204.0" y="509.5" text-anchor="middle" class="pill-txt">Standalone Binary</text>
   </g>
 
   <!-- Right Visual: Real ISRO 4-Quadrant CZTI Mask + Real Broadband LAXPC & CZTI Crab Flight Profiles -->

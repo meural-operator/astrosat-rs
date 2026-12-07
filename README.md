@@ -5,21 +5,21 @@
 <h1 align="center"><code>astrosat-rs</code></h1>
 
 <p align="center">
-  <strong>Zero-patch, multi-threaded pure-Rust reduction pipelines, Solar System barycentric correction, and an embedded offline web workbench (AstroSat Studio) for ISRO AstroSat CZTI &amp; LAXPC.</strong>
+  <strong>Multi-threaded Rust Level-1 to Level-2 reduction pipelines, Solar System barycentric correction, and an embedded offline web workbench (AstroSat Studio) for ISRO AstroSat CZTI and LAXPC.</strong>
 </p>
 
 ---
 
-## Why `astrosat-rs`?
+## Overview
 
-Traditional AstroSat Level-1 to Level-2 workflows require multi-gigabyte legacy stacks (`HEASoft`, `CFITSIO`, `glog`, `pil`, `gfortran`, `preplaxbary`, `$HEADAS`) that require multi-step manual dependency compilation and run single-threaded across large archives.
+Standard AstroSat Level-1 to Level-2 workflows depend on separate C, C++, and Fortran packages (`HEASoft`, `CFITSIO`, `glog`, `pil`, `gfortran`, `preplaxbary`, `$HEADAS`) that run largely single-threaded and require manual environment configuration.
 
-`astrosat-rs` replaces the entire chain with a **single ~9.7 MB (~9.3 MiB) standalone binary** linked solely against standard system libraries (`libc`, `libm`, `libgcc_s`):
+`astrosat-rs` implements the CZTI and LAXPC reduction pipelines, Solar System barycentric correction, FITS/OGIP inspection, and an offline browser workbench in a **single ~9.7 MB (~9.3 MiB) standalone Rust binary** linked only against standard system libraries (`libc`, `libm`, `libgcc_s`):
 
-- **End-to-End Scientific Pipelines:** Full `rayon`-parallelized **CZTI** (Stages 1–3 + `addspec` + `flagbadpix`) and **LAXPC** (Units 10/20/30 + `backshift` + 2D B-spline background) Level-1 $\to$ Level-2 reduction, plus native **Solar System barycentric correction** (analytical & JPL DE200/405/421/430 binary or HEASARC FITS `JPLEPH.*`).
-- **AstroSat Studio (`astrosat ui`):** An embedded, 100% offline browser workbench compiled directly into the binary — zero Node, Python, or external CDNs — with full CLI-parity pipeline execution, two-way `.toml` config round-trip, interactive light curves/spectra, WCS 2D imaging, and multi-band pulse alignment.
-- **Zero-Copy FITS 4.0 & OGIP Engine:** Memory-mapped (`memmap2`) I/O with transparent `flate2` gzip decompression, `HIERARCH` keywords, Seaman/Pence `CHECKSUM`/`DATASUM`, and OGIP-compliant products verified with NASA HEASARC `fitsverify 4.22` (`0` errors, `0` warnings).
-- **Publication-Grade Accuracy:** Independently cross-checked against the official **Jodrell Bank Observatory Crab Pulsar radio ephemeris** to **$3\text{–}8\text{ ppb}$** in spin frequency and **$0.00044\%$ ($4.4\text{ ppm}$)** in spin-down rate over 2.77 years.
+- **End-to-End Reduction Pipelines:** `rayon`-parallelized **CZTI** (Stages 1–3, `addspec`, `flagbadpix`) and **LAXPC** (Units 10/20/30, `backshift`, 2D B-spline background) Level-1 $\to$ Level-2 reduction, plus native **Solar System barycentric correction** (analytical ephemeris and JPL DE200/405/421/430 binary or HEASARC FITS `JPLEPH.*`).
+- **AstroSat Studio (`astrosat ui`):** Embedded offline browser workbench compiled directly into the binary (no Node, Python, or external CDNs) with CLI-parity execution, two-way `.toml` configuration round-trip, light curves, spectra, WCS 2D imaging, and multi-band pulse alignment.
+- **Memory-Mapped FITS 4.0 & OGIP I/O:** `memmap2`-backed I/O with transparent `flate2` gzip decompression, `HIERARCH` keywords, Seaman/Pence `CHECKSUM`/`DATASUM`, and OGIP products checked with NASA HEASARC `fitsverify 4.22` (`0` errors, `0` warnings).
+- **Ephemeris Validation:** Cross-checked against the official **Jodrell Bank Observatory Crab Pulsar radio ephemeris** to **$3\text{–}8\text{ ppb}$** in spin frequency and **$0.00044\%$ ($4.4\text{ ppm}$)** in spin-down rate over 2.77 years.
 
 ---
 
@@ -46,7 +46,7 @@ cargo build --release -p astrosat-cli
 
 ## AstroSat Studio — Embedded Web Workbench
 
-Launch the full graphical workbench from the same binary — ideal for interactive exploration, teaching, or running over SSH port-forwarding on a remote server:
+Launch the graphical workbench from the same binary for interactive inspection, batch configuration, or remote use over SSH port-forwarding:
 
 ```bash
 # Starts AstroSat Studio at http://127.0.0.1:8080/ using the current directory (Classic UI at /classic)
@@ -199,15 +199,15 @@ Derived neutron-star parameters recovered directly from AstroSat photons:
 
 ---
 
-## Built on `astrosat-rs` — Science & Autonomy Ecosystem
+## Companion Repositories Built on `astrosat-rs`
 
-Three standalone, independently verified pure-Rust science and mission-autonomy repositories build directly on `astrosat-fits`, `astrosat-core`, and `astrosat-laxpc` to tackle flagship ISRO high-energy astrophysics and deep-space navigation problems on real archival AstroSat telemetry:
+Three standalone Rust repositories build directly on `astrosat-fits`, `astrosat-core`, and `astrosat-laxpc` for autonomous navigation, compact-object spectral-timing, and hard X-ray transient analysis using public archival AstroSat telemetry:
 
-| Repository | Mission Domain | Headline Verified Flight & Simulation Results |
+| Repository | Scope | Summary of Validated Results |
 | :--- | :--- | :--- |
-| [**`xnav-india`**](https://github.com/meural-operator/xnav-india) | Autonomous X-Ray Pulsar Navigation (LEO, Lunar, Aditya-L1 & Mars) | **Zero-`.orb` blind flight recovery:** **`1.16 km`** Radial RMS on AstroSat LAXPC (`431×` compression, `Δa = +0.52 km`, `+2.88 / −4.65 ppb` blind $f_0$ vs. Jodrell Bank) and **`66.87 km`** on CZTI (`1.06×` CRLB); **`200/200`** strictly causal 7-pulsar wrapped-MSP Monte Carlo lock (`6.66 km` Mars median, `450/450` cosmic-ray spikes rejected). |
-| [**`bh-radar`**](https://github.com/meural-operator/bh-radar) | Compact-Object Timing, Lag Tomography & Broadband Spectroscopy (`0.3–150 keV`) | **`6/6` autonomous classification** across `47.8M` AstroSat photons in `26.7 s`; deadtime-free dual-unit cospectrum (`587×` noise suppression), `1.626 Hz` QPO soft-lag dip (`−5.44 ms`, $\gamma^2_{\mathrm{int}} = 0.939$) on Swift J1658.2–4242, tri-instrument SXT+LAXPC+CZTI folding (`57.6×` tighter $N_{\mathrm{H}}$), and real-flight **Cen X–3 falling-wing cyclotron line** at `27.54 ± 0.78 keV` (**`7.18σ` exact 3-dof F-test**). |
-| [**`daksha-sentinel`**](https://github.com/meural-operator/daksha-sentinel) | All-Sky GRB Detection, Hard X-Ray (`100–380 keV`) Compton Polarimetry & Coded-Mask Imaging | Blind recovery of cosmological **`GRB 180120A`** (`2018-01-20T04:58:13Z`, `31.7σ` Veto, $T_{90} = 22.50 \pm 0.50\text{ s}$, `56/56` orbital artifacts rejected across `157.3 ks`) exposing standard-GTI double-pulse excision; dual-baseline Stokes polarimetry with sub-percent real-flight null control ($PF_{\mathrm{sys}} = 0.38 \pm 1.06\%$, $\mathrm{BF} = 0.012$); `53.5σ` CLEAN Crab & `18.9σ` GX 339–4 coded-mask imaging (`≤ 1.24 × 10⁻¹³` raw-FITS FFT parity); Bhalerao et al. (2024) ISRO Daksha BNS trade (`3.34×` deeper $F_{90}$, `~11.6×` all-sky reach). |
+| [**`xnav-india`**](https://github.com/meural-operator/xnav-india) | X-Ray Pulsar Navigation (LEO, Lunar, Aditya-L1, Mars) | Blind flight orbit estimation without `.orb` input: **`1.16 km`** Radial RMS on AstroSat LAXPC ($\Delta a = +0.52\text{ km}$, `+2.88 / −4.65 ppb` blind $f_0$ vs. Jodrell Bank) and **`66.87 km`** on CZTI (`1.06×` CRLB); `200/200` causal 7-pulsar wrapped-MSP Monte Carlo lock in idealized simulations (`6.66 km` Mars median, `450/450` injected `15σ` spikes rejected). |
+| [**`bh-radar`**](https://github.com/meural-operator/bh-radar) | Compact-Object Timing, Lag Tomography & Spectroscopy (`0.3–150 keV`) | `6/6` automated source-class/state classifications across `47.8M` AstroSat photons (`26.7 s`); dual-unit cospectra (`587×` empirical white-noise suppression on Swift J1658.2–4242, `1.626 Hz` QPO soft-lag dip `−5.44 ms`, $\gamma^2_{\mathrm{int}} = 0.939$); tri-instrument SXT+LAXPC+CZTI OGIP folding; phase-resolved **Cen X–3** falling-wing cyclotron feature at `27.54 ± 0.78 keV` (`7.18σ` exact 3-dof F-test). |
+| [**`daksha-sentinel`**](https://github.com/meural-operator/daksha-sentinel) | All-Sky GRB Detection, `100–380 keV` Compton Polarimetry & Coded-Mask Imaging | Blind recovery of **`GRB 180120A`** (`2018-01-20T04:58:13Z`, `31.7σ` Veto, $T_{90} = 22.50 \pm 0.50\text{ s}$, `56/56` naive orbital false alarms suppressed across `157.3 ks`) documenting standard-GTI pulse excision; dual-baseline Stokes polarimetry with split-half null control ($PF_{\mathrm{sys}} = 0.38 \pm 1.06\%$, $\mathrm{BF} = 0.012$); `53.5σ` CLEAN Crab and `18.9σ` GX 339–4 coded-mask imaging (`≤ 1.24 × 10⁻¹³` raw-FITS FFT parity); symmetric Bhalerao et al. (2024) Daksha MEP sensitivity trade (`3.34×` deeper `0.2 s` $F_{90}$). |
 
 ---
 

@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "upload_type": "software",
   "license": "MIT",
-  "description": "Zero-patch, multi-threaded pure-Rust Level-1 to Level-2 reduction pipelines for ISRO AstroSat CZTI and LAXPC, Solar System barycentric correction, FITS 4.0 / OGIP I/O, and the embedded offline AstroSat Studio workbench.",
+  "description": "Multi-threaded Rust Level-1 to Level-2 reduction pipelines for ISRO AstroSat CZTI and LAXPC, Solar System barycentric correction, FITS 4.0 / OGIP I/O, and the embedded offline AstroSat Studio workbench.",
   "creators": [
     {
       "name": "meural-operator"
