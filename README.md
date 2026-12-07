@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.png" alt="astrosat-rs — Pure-Rust ISRO AstroSat CZTI &amp; LAXPC Pipelines" width="100%">
+  <img src="assets/banner.svg" alt="astrosat-rs — Pure-Rust ISRO AstroSat CZTI &amp; LAXPC Pipelines" width="100%">
 </p>
 
 <h1 align="center"><code>astrosat-rs</code></h1>
