@@ -199,6 +199,18 @@ Derived neutron-star parameters recovered directly from AstroSat photons:
 
 ---
 
+## Built on `astrosat-rs` — Science & Autonomy Ecosystem
+
+Three standalone, independently verified pure-Rust science and mission-autonomy repositories build directly on `astrosat-fits`, `astrosat-core`, and `astrosat-laxpc` to tackle flagship ISRO high-energy astrophysics and deep-space navigation problems on real archival AstroSat telemetry:
+
+| Repository | Mission Domain | Headline Verified Flight & Simulation Results |
+| :--- | :--- | :--- |
+| [**`xnav-india`**](https://github.com/meural-operator/xnav-india) | Autonomous X-Ray Pulsar Navigation (LEO, Lunar, Aditya-L1 & Mars) | **Zero-`.orb` blind flight recovery:** **`1.16 km`** Radial RMS on AstroSat LAXPC (`431×` compression, `Δa = +0.52 km`, `+2.88 / −4.65 ppb` blind $f_0$ vs. Jodrell Bank) and **`66.87 km`** on CZTI (`1.06×` CRLB); **`200/200`** strictly causal 7-pulsar wrapped-MSP Monte Carlo lock (`6.66 km` Mars median, `450/450` cosmic-ray spikes rejected). |
+| [**`bh-radar`**](https://github.com/meural-operator/bh-radar) | Compact-Object Timing, Lag Tomography & Broadband Spectroscopy (`0.3–150 keV`) | **`6/6` autonomous classification** across `47.8M` AstroSat photons in `26.7 s`; deadtime-free dual-unit cospectrum (`587×` noise suppression), `1.626 Hz` QPO soft-lag dip (`−5.44 ms`, $\gamma^2_{\mathrm{int}} = 0.939$) on Swift J1658.2–4242, tri-instrument SXT+LAXPC+CZTI folding (`57.6×` tighter $N_{\mathrm{H}}$), and real-flight **Cen X–3 falling-wing cyclotron line** at `27.54 ± 0.78 keV` (**`7.18σ` exact 3-dof F-test**). |
+| [**`daksha-sentinel`**](https://github.com/meural-operator/daksha-sentinel) | All-Sky GRB Detection, Hard X-Ray (`100–380 keV`) Compton Polarimetry & Coded-Mask Imaging | Blind recovery of cosmological **`GRB 180120A`** (`2018-01-20T04:58:13Z`, `31.7σ` Veto, $T_{90} = 22.50 \pm 0.50\text{ s}$, `56/56` orbital artifacts rejected across `157.3 ks`) exposing standard-GTI double-pulse excision; dual-baseline Stokes polarimetry with sub-percent real-flight null control ($PF_{\mathrm{sys}} = 0.38 \pm 1.06\%$, $\mathrm{BF} = 0.012$); `53.5σ` CLEAN Crab & `18.9σ` GX 339–4 coded-mask imaging (`≤ 1.24 × 10⁻¹³` raw-FITS FFT parity); Bhalerao et al. (2024) ISRO Daksha BNS trade (`3.34×` deeper $F_{90}$, `~11.6×` all-sky reach). |
+
+---
+
 ## Data, CALDB & Ephemerides
 
 `astrosat-rs` includes zero bundled mission data or calibration archives; obtain public observation files and calibration databases from the official mission portals below:
