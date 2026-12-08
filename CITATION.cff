@@ -23,5 +23,7 @@ keywords:
   - barycenter
   - rust
 authors:
-  # TODO: replace with full given-names / family-names / orcid before JOSS / Zenodo DOI minting
-  - name: "meural-operator"
+  - given-names: "Ashish Madhukar"
+    family-names: "Musale"
+    affiliation: "Defence Institute of Advanced Technology (DIAT), Pune"
+    orcid: "https://orcid.org/0009-0007-4408-7688"

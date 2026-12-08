@@ -6,7 +6,9 @@
   "description": "Multi-threaded Rust Level-1 to Level-2 reduction pipelines for ISRO AstroSat CZTI and LAXPC, Solar System barycentric correction, FITS 4.0 / OGIP I/O, and the embedded offline AstroSat Studio workbench.",
   "creators": [
     {
-      "name": "meural-operator"
+      "name": "Musale, Ashish Madhukar",
+      "affiliation": "Defence Institute of Advanced Technology (DIAT), Pune",
+      "orcid": "0009-0007-4408-7688"
     }
   ],
   "keywords": [
