@@ -90,7 +90,7 @@ checksum = "d92bec98840b8f03a5ff5413de5293bfcd8bf96467cf5452609f939ec6f5de16"
 
 [[package]]
 name = "astrosat-bench"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "astrosat-core",
@@ -106,7 +106,7 @@ dependencies = [
 
 [[package]]
 name = "astrosat-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "astrosat-core",
@@ -125,7 +125,7 @@ dependencies = [
 
 [[package]]
 name = "astrosat-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "astrosat-fits",
  "chrono",
@@ -139,7 +139,7 @@ dependencies = [
 
 [[package]]
 name = "astrosat-czti"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "astrosat-core",
  "astrosat-fits",
@@ -154,7 +154,7 @@ dependencies = [
 
 [[package]]
 name = "astrosat-fits"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flate2",
  "memmap2",
@@ -164,7 +164,7 @@ dependencies = [
 
 [[package]]
 name = "astrosat-laxpc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "astrosat-core",
  "astrosat-fits",
@@ -178,7 +178,7 @@ dependencies = [
 
 [[package]]
 name = "astrosat-ui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "astrosat-core",
