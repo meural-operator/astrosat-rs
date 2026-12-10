@@ -8,6 +8,12 @@
   <strong>Multi-threaded Rust Level-1 to Level-2 reduction pipelines, Solar System barycentric correction, and an embedded offline web workbench (AstroSat Studio) for ISRO AstroSat CZTI and LAXPC.</strong>
 </p>
 
+<p align="center">
+  <a href="https://doi.org/10.5281/zenodo.25067442"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.25067442.svg" alt="DOI"></a>
+  <a href="https://github.com/meural-operator/astrosat-rs/actions/workflows/ci.yml"><img src="https://github.com/meural-operator/astrosat-rs/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-blue.svg" alt="License: MIT OR Apache-2.0"></a>
+</p>
+
 ---
 
 ## Overview
@@ -242,6 +248,24 @@ ASTROSAT_TEST_DATA=/path/to/astrosat/data cargo test --locked -p astrosat-ui --t
 ## Acknowledgments
 
 This project builds upon public calibration data, format specifications, and reference algorithms from the **Indian Space Research Organisation (ISRO)** AstroSat mission, the **Indian Space Science Data Centre (ISSDC)**, the **CZTI Payload Operations Centre** (IUCAA, TIFR, PRL, and VSSC) for the CZTI Pipeline v3.0.1 specification and CALDB, the **TIFR LAXPC instrument team** for LaxpcSoft calibration and background models, **NASA HEASARC** (`as1bary`, `fitsverify`, and OGIP FITS standards), and the **Jodrell Bank Centre for Astrophysics** for the public Crab Pulsar monthly radio ephemeris.
+
+---
+
+## Citation
+
+If you use `astrosat-rs` in academic work or data reduction pipelines, please cite it using [CITATION.cff](CITATION.cff) or the Zenodo archival record (Concept DOI [`10.5281/zenodo.25067442`](https://doi.org/10.5281/zenodo.25067442); `v0.1.1` DOI [`10.5281/zenodo.25067443`](https://doi.org/10.5281/zenodo.25067443)):
+
+```bibtex
+@software{musale2026astrosatrs,
+  author       = {Musale, Ashish Madhukar},
+  title        = {astrosat-rs: Pure-Rust AstroSat CZTI \& LAXPC Pipelines, Barycentering, and Studio Workbench},
+  year         = 2026,
+  publisher    = {Zenodo},
+  version      = {v0.1.1},
+  doi          = {10.5281/zenodo.25067442},
+  url          = {https://doi.org/10.5281/zenodo.25067442}
+}
+```
 
 ---
 

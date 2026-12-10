@@ -3,6 +3,14 @@ message: "If you use astrosat-rs in academic research or data reduction pipeline
 title: "astrosat-rs"
 version: "0.1.1"
 date-released: "2026-12-10"
+doi: "10.5281/zenodo.25067442"
+identifiers:
+  - type: doi
+    value: "10.5281/zenodo.25067442"
+    description: "Zenodo Concept DOI (resolves to latest release)"
+  - type: doi
+    value: "10.5281/zenodo.25067443"
+    description: "Zenodo Version DOI for v0.1.1"
 type: software
 license:
   - MIT
