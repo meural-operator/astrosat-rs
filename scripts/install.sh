@@ -14,7 +14,7 @@ SKIP_SMOKE=0
 
 usage() {
   cat <<EOF
-Zero-patch standalone installer for astrosat-rs.
+Standalone installer for astrosat-rs.
 
 Usage: $(basename "$0") [--prefix <dir>] [--skip-smoke]
 

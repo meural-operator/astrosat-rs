@@ -319,7 +319,7 @@ pub fn read_and_sort_l1_fits_frames(
 fn read_mkf_header_meta(mkf_paths: &[PathBuf]) -> OgipMeta {
     let mut meta = OgipMeta {
         instrume: "LAXPC".to_string(),
-        creator: "astrosat-rs/astrosat-laxpc 0.1.0".to_string(),
+        creator: concat!("astrosat-rs/astrosat-laxpc ", env!("CARGO_PKG_VERSION")).to_string(),
         origin: "ASTROSAT-LAXPC-L2".to_string(),
         ..Default::default()
     };

@@ -1513,10 +1513,26 @@ impl BinTableBuilder {
                 }
                 ColumnData::VarI16(rows) => {
                     for (r, vals) in rows.iter().enumerate() {
-                        let count = vals.len() as u32;
-                        let heap_off = heap_buf.len() as u32;
+                        let count = u32::try_from(vals.len()).map_err(|_| {
+                            FitsError::FormatError(format!(
+                                "VLA row {r} element count {} exceeds 32-bit P descriptor limit",
+                                vals.len()
+                            ))
+                        })?;
+                        let heap_off = u32::try_from(heap_buf.len()).map_err(|_| {
+                            FitsError::FormatError(format!(
+                                "VLA heap offset {} exceeds 32-bit P descriptor limit",
+                                heap_buf.len()
+                            ))
+                        })?;
                         for &v in vals {
                             heap_buf.extend_from_slice(&v.to_be_bytes());
+                        }
+                        if u32::try_from(heap_buf.len()).is_err() {
+                            return Err(FitsError::FormatError(format!(
+                                "VLA heap size {} exceeds 32-bit P descriptor limit",
+                                heap_buf.len()
+                            )));
                         }
                         let dst = r * row_len + col_offset;
                         main_buf[dst..dst + 4].copy_from_slice(&count.to_be_bytes());
@@ -1525,10 +1541,26 @@ impl BinTableBuilder {
                 }
                 ColumnData::VarF32(rows) => {
                     for (r, vals) in rows.iter().enumerate() {
-                        let count = vals.len() as u32;
-                        let heap_off = heap_buf.len() as u32;
+                        let count = u32::try_from(vals.len()).map_err(|_| {
+                            FitsError::FormatError(format!(
+                                "VLA row {r} element count {} exceeds 32-bit P descriptor limit",
+                                vals.len()
+                            ))
+                        })?;
+                        let heap_off = u32::try_from(heap_buf.len()).map_err(|_| {
+                            FitsError::FormatError(format!(
+                                "VLA heap offset {} exceeds 32-bit P descriptor limit",
+                                heap_buf.len()
+                            ))
+                        })?;
                         for &v in vals {
                             heap_buf.extend_from_slice(&v.to_be_bytes());
+                        }
+                        if u32::try_from(heap_buf.len()).is_err() {
+                            return Err(FitsError::FormatError(format!(
+                                "VLA heap size {} exceeds 32-bit P descriptor limit",
+                                heap_buf.len()
+                            )));
                         }
                         let dst = r * row_len + col_offset;
                         main_buf[dst..dst + 4].copy_from_slice(&count.to_be_bytes());

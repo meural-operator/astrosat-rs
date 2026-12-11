@@ -18,15 +18,15 @@
 ### Post-Fix & Follow-Up Verification Summary
 - **Workspace Clippy**: `cargo clippy --workspace --all-targets -- -D warnings` — **0 warnings, 0 errors**.
 - **Crate Test Suites (all executed post-fix, 0 failed)**:
-  - `astrosat-fits`: `cargo test -p astrosat-fits` — **12 passed, 0 failed** (including gzipped FITS, `HIERARCH`, and `malformed_fits_headers_and_heap_rejected_without_panic` with `TZERO = 1e30` & `2^63` overflow regressions).
-  - `astrosat-core`: `cargo test -p astrosat-core` — **20 passed, 0 failed** (including `safety_edge_cases_nan_double_bary_and_primary_dates`, `--leapsec`, `--clock-offset`, and `memmap2`-backed JPL DE).
-  - `astrosat-czti`: `cargo test -p astrosat-czti` — **18 passed, 0 failed** (including `audit_integrity_and_legacy_parity_regression_suite` and `real_obsid_9000000406_end_to_end_pipeline_and_reference_parity`).
+  - `astrosat-fits`: `cargo test -p astrosat-fits` — **13 passed, 0 failed** (including gzipped FITS, `HIERARCH`, `STAT_ERR` unit parity, and `malformed_fits_headers_and_heap_rejected_without_panic` with `TZERO = 1e30` & `2^63` overflow regressions).
+  - `astrosat-core`: `cargo test -p astrosat-core` — **21 passed, 0 failed** (including `safety_edge_cases_nan_double_bary_and_primary_dates`, `icrs_fk5_roundtrip_and_inplace_barycenter_overwrite`, `--leapsec`, `--clock-offset`, and `memmap2`-backed JPL DE).
+  - `astrosat-czti`: `cargo test -p astrosat-czti` — **22 passed, 0 failed** (including `spectrum_roundtrip_and_multimember_gzip_open`, `audit_integrity_and_legacy_parity_regression_suite`, and `real_obsid_9000000406_end_to_end_pipeline_and_reference_parity`).
   - `astrosat-laxpc`: `cargo test -p astrosat-laxpc` — **12 unit + 3 Crab integration tests passed, 0 failed** (offline & real-data with `ASTROSAT_TEST_DATA`).
-  - `astrosat-ui`: `cargo test -p astrosat-ui` — **13 unit passed, 0 failed** (`2` offline + `17` real-data `e2e_parity` tests = **19/19 passed** with `ASTROSAT_TEST_DATA`), enforcing canonical `--data-dir` / `--allow-dir` path containment, non-loopback 256-bit bearer-token auth, `Host`/`Origin` + JSON CSRF validation, and bounded `JobManager` concurrency.
+  - `astrosat-ui`: `cargo test -p astrosat-ui` — **14 unit passed, 0 failed** (`2` offline + `17` real-data `e2e_parity` tests = **19/19 passed** with `ASTROSAT_TEST_DATA`), enforcing canonical `--data-dir` / `--allow-dir` path containment, fail-closed OS-RNG non-loopback 256-bit bearer-token auth, `Host` validation across all `/api/*` routes (`GET` and `POST`), `Origin` + JSON CSRF validation on `POST`, and bounded `JobManager` concurrency.
   - `astrosat-cli`: `cargo test -p astrosat-cli` — **4 unit + 14 integration tests passed, 0 failed** (including `cli_defaults_symmetrically_override_config_and_energy_range_requires_caldb` and `cli_regressions_negative_args_mkf_precedence_and_timing_guards`).
   - `astrosat-bench`: `cargo test -p astrosat-bench` — **5 unit + 1 integration test passed, 0 failed**.
 - **Empirical Thread Determinism (`target/release/astrosat`, `--threads 1` vs `--threads 16`)**:
-  - `astrosat czti run --gen-evt` (ObsID `9000000406`): **31/31** output FITS files bit-for-bit identical (SHA-256).
+  - `astrosat czti run --gen-evt` (ObsID `9000000406`): **31/31** output FITS files bit-for-bit identical (SHA-256 within the same UTC timestamp second; note that CZTI Level-2 event files write a wall-clock UTC `DATE` header card and corresponding `CHECKSUM`, while all science data payloads and non-event products are byte-identical across runs).
   - `astrosat laxpc run --format-a` (ObsID `9000000252`): **14/14** output FITS files bit-for-bit identical (SHA-256).
   - `astrosat bary` (using `AS1T01_112T01_9000000406czt_level1.orb`): bit-for-bit identical (`cmp -s`).
 
@@ -35,9 +35,11 @@
 ## 1. Safety & Panic Surface (`unsafe`, `.unwrap()`, Indexing, Integer Casts, Memory Bounds)
 
 ### `unsafe` Inventory
-- **[INFO / LOW] Single `unsafe` block across entire workspace** (`crates/astrosat-fits/src/io.rs:68`):
-  `unsafe { Mmap::map(&file) }` opens FITS files read-only and falls back to `std::fs::read` if mmap fails (`io.rs:68-74`).
-  *Residual caveat (LOW)*: Standard POSIX/OS `mmap` semantics apply—external truncation of an open FITS file on disk while mapped can trigger `SIGBUS`; in-memory `FitsFile::from_bytes` avoids `mmap`.
+- **[INFO / LOW] Three narrowly scoped `unsafe` blocks across the entire workspace**:
+  1. `crates/astrosat-fits/src/io.rs:72`: `unsafe { Mmap::map(&file) }` opens FITS files read-only and falls back to `std::fs::read` if `mmap` fails (`io.rs:72-78`).
+  2. `crates/astrosat-core/src/bary.rs:1760`: `unsafe { Mmap::map(&file) }` maps raw binary JPL DE ephemerides read-only with a `std::fs::read` fallback (`bary.rs:1760-1763`).
+  3. `crates/astrosat-ui/src/server.rs:352` (`#[cfg(windows)]` only): calls Win32 `BCryptGenRandom` with `BCRYPT_USE_SYSTEM_PREFERRED_RNG` to generate 256-bit OS cryptographic bearer tokens (Unix reads `/dev/urandom` in safe Rust; non-Unix/non-Windows fails closed).
+  *Residual caveat (LOW)*: Standard POSIX/OS `mmap` semantics apply to the two read-only file mappings—external truncation of an open FITS or ephemeris file on disk while mapped can trigger `SIGBUS`; in-memory `FitsFile::from_bytes` avoids `mmap`.
 
 ### Findings & Verified Fixes
 
@@ -135,7 +137,7 @@
 Following the real-data oracle verification, a complete static and manual re-audit was executed across all 7 crates (covering FITS/core, CZTI, LAXPC, AstroSat Studio UI, CLI, and bench), including `JplDeEphemeris::from_heasarc_fits_bytes`, 16-sig-fig `format_fits_float`, CZTI `compute_spectrum_quality_and_grouping`/`read_response_file`/FFT & `SHADOWLIB` fixes, LAXPC `BackgroundCatalog`/`ChannelMap::from_caldb_for_day`, CLI `laxpc spectrum --energy-range`/`czti pha2energy --ss`, and `astrosat-ui` security hardening.
 
 ### Workspace-Wide Static Invariants Re-Verified
-- **`unsafe` blocks**: Still **1** across the core/science/CLI crates (`crates/astrosat-fits/src/io.rs:68`, plus `memmap2` file mapping in `JplDeEphemeris`).
+- **`unsafe` blocks**: **3** narrowly scoped blocks across the 7-crate workspace (`crates/astrosat-fits/src/io.rs:72` and `crates/astrosat-core/src/bary.rs:1760` for read-only `memmap2` file mapping with `std::fs::read` fallback, plus Windows-only `crates/astrosat-ui/src/server.rs:352` for `BCryptGenRandom`).
 - **Sorting & Panic Hygiene**: `0` `par_sort_unstable` calls, `0` float `partial_cmp().unwrap()` calls, `1` `.expect()` (`checksum.rs:96`, proven ASCII bytes), and all `asin`/`acos`/`ln`/`log10` call sites domain-guarded (`bary.rs:220` clamps `cos_theta` to `[-1.0 + 1e-12, 1.0]`, `bindata.rs:656-672` restricts `absco_ta` to `e >= 1.0`, `gaas.rs:96` and `bindata.rs:238,255,295` clamp to `[-1.0, 1.0]`).
 
 ### Additional Findings Caught & Verified Fixed

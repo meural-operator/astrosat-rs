@@ -41,7 +41,7 @@ pub fn resolve_flag(
 #[command(
     name = "astrosat",
     version,
-    about = "Pure-Rust, zero-patch AstroSat CZTI & LAXPC Level-1 -> Level-2 scientific pipeline",
+    about = "Pure-Rust AstroSat CZTI & LAXPC Level-1 -> Level-2 scientific pipeline",
     long_about = "astrosat-rs: High-throughput pure-Rust AstroSat CZTI & LAXPC pipeline, \
                   native Solar System barycentric timing, FITS 4.0/OGIP inspector & validator, \
                   and pulsar periodicity analysis with zero CFITSIO/HEASoft/glog dependencies."

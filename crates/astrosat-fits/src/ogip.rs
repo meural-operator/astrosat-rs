@@ -54,7 +54,7 @@ impl Default for OgipMeta {
             timeunit: "s".to_string(),
             date_obs: None,
             date_end: None,
-            creator: "astrosat-rs 0.1.0".to_string(),
+            creator: concat!("astrosat-rs ", env!("CARGO_PKG_VERSION")).to_string(),
             origin: "astrosat-rs".to_string(),
         }
     }
@@ -178,6 +178,11 @@ pub fn build_spectrum_hdu(
         .add_i32("CHANNEL", None, channels.to_vec())
         .with_last_col_range(spec.tlmin1, spec.tlmax1);
 
+    let stat_unit = match &data {
+        SpectrumData::Counts(_) => "count",
+        SpectrumData::Rate(_) => "count/s",
+    };
+
     match data {
         SpectrumData::Counts(c) => {
             b = b.add_i32("COUNTS", Some("count"), c);
@@ -188,7 +193,7 @@ pub fn build_spectrum_hdu(
     }
 
     if let Some(err) = stat_err {
-        b = b.add_f32("STAT_ERR", Some("count/s"), err.to_vec());
+        b = b.add_f32("STAT_ERR", Some(stat_unit), err.to_vec());
     }
     if let Some(q) = quality {
         b = b.add_i16("QUALITY", None, q.to_vec());

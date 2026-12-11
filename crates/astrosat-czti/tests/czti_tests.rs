@@ -2635,3 +2635,72 @@ fn heavybunchclean_default_matches_v301_skips_small_bunches() {
     let expected_both_loss = (0.005 + 0.001) / 100.0;
     assert!((exp_opt[10] - (1.0 - expected_both_loss)).abs() < 1e-12);
 }
+
+#[test]
+fn spectrum_roundtrip_and_multimember_gzip_open() {
+    use std::io::Write;
+
+    let dir = tempfile::tempdir().unwrap();
+    let meta = CztiObsMeta {
+        obs_id: Some("9000000406".into()),
+        object: Some("CRAB".into()),
+        tstart: 198_000_000.0,
+        tstop: 198_001_000.0,
+        ..Default::default()
+    };
+    let spec = CztiSpectrum {
+        quad_id: Some(2),
+        channel: (0..PI_CHANNELS as i32).collect(),
+        counts: vec![5.0; PI_CHANNELS],
+        stat_err: vec![2.2; PI_CHANNELS],
+        sys_err: vec![0.0; PI_CHANNELS],
+        quality: vec![0; PI_CHANNELS],
+        grouping: vec![1; PI_CHANNELS],
+        exposure: 420.0,
+        thetax_deg: 0.12,
+        thetay_deg: -0.34,
+        mask_weighted: false,
+        badpix_threshold: 3,
+        gti_type: GtiType::Common,
+        respfile: "test.rsp".into(),
+        tstart: 198_000_000.0,
+        tstop: 198_001_000.0,
+    };
+
+    let pha_path = dir.path().join("roundtrip.pha");
+    write_spectrum_file(&pha_path, &meta, &spec).unwrap();
+
+    let raw_fits = FitsFile::open(&pha_path).unwrap();
+    assert_eq!(
+        raw_fits.hdu(0).unwrap().header().get_str("CREATOR"),
+        Some(concat!("astrosat-czti ", env!("CARGO_PKG_VERSION")))
+    );
+
+    let (_meta_rt, spec_rt) = read_spectrum_file(&pha_path).unwrap();
+    assert!(!spec_rt.mask_weighted);
+    assert_eq!(spec_rt.badpix_threshold, 3);
+    assert_eq!(spec_rt.quad_id, Some(2));
+    assert_eq!(spec_rt.gti_type, GtiType::Common);
+
+    // Multi-member gzip FITS must decompress all concatenated members without truncating HDU 1.
+    let plain_bytes = std::fs::read(&pha_path).unwrap();
+    let split = plain_bytes.len() / 2;
+    let mut multi_gz = Vec::new();
+    for chunk in [&plain_bytes[..split], &plain_bytes[split..]] {
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        enc.write_all(chunk).unwrap();
+        multi_gz.extend_from_slice(&enc.finish().unwrap());
+    }
+    let gz_path = dir.path().join("multimember.pha.gz");
+    std::fs::write(&gz_path, &multi_gz).unwrap();
+
+    let opened = open_fits_maybe_gz(&gz_path).unwrap();
+    assert!(opened.is_compressed());
+    assert_eq!(opened.len(), 2);
+    let bt = opened
+        .hdu_by_name("SPECTRUM")
+        .unwrap()
+        .as_bintable()
+        .unwrap();
+    assert_eq!(bt.nrows(), PI_CHANNELS);
+}

@@ -1,7 +1,5 @@
 //! FITS and CALDB I/O helpers for all AstroSat CZTI Level-1, CALDB, and Level-2 products.
 
-use std::fs::File;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use astrosat_core::{CaldbIndex, MkfTable};
@@ -10,7 +8,6 @@ use astrosat_fits::{
     BinTableBuilder, BinTableRef, FitsFile, Hdu, HduKind, ImageBuilder, OgipMeta,
     ResponseMatrixData,
 };
-use flate2::read::GzDecoder;
 
 use crate::bindata::{
     CztiLightCurve, CztiResponse, CztiSpectrum, QuadRspCaldb, COMP_COLS, TOTAL_MASK_ROWS,
@@ -127,7 +124,7 @@ impl CztiObsMeta {
             timeunit: "s".to_string(),
             date_obs: self.date_obs.clone(),
             date_end: self.date_end.clone(),
-            creator: "astrosat-czti 0.1.0".to_string(),
+            creator: concat!("astrosat-czti ", env!("CARGO_PKG_VERSION")).to_string(),
             origin: "CZTI-POC".to_string(),
         }
     }
@@ -326,24 +323,10 @@ impl CztiCaldb {
     }
 }
 
-/// Open a FITS file transparently handling gzip-compressed CALDB files (magic `0x1F 0x8B`),
-/// using zero-copy `mmap` for uncompressed FITS files.
+/// Open a FITS file transparently handling single- or multi-member gzip-compressed CALDB files
+/// (magic `0x1F 0x8B`), using zero-copy `mmap` for uncompressed FITS files.
 pub fn open_fits_maybe_gz(path: impl AsRef<Path>) -> Result<FitsFile> {
-    let p = path.as_ref();
-    let mut magic = [0u8; 2];
-    let n = {
-        let mut f = File::open(p)?;
-        f.read(&mut magic)?
-    };
-    if n == 2 && magic == [0x1F, 0x8B] {
-        let f = File::open(p)?;
-        let mut decoder = GzDecoder::new(f);
-        let mut bytes = Vec::new();
-        decoder.read_to_end(&mut bytes)?;
-        Ok(FitsFile::from_bytes(bytes)?)
-    } else {
-        Ok(FitsFile::open(p)?)
-    }
+    Ok(FitsFile::open(path)?)
 }
 
 /// Shared CALDB `PIXRESP` redistribution matrix loaded once for all 4 quadrants.
@@ -2048,10 +2031,18 @@ pub fn read_spectrum_file(path: impl AsRef<Path>) -> Result<(CztiObsMeta, CztiSp
     let thetax_deg = hdr.get_f64("THETAX").unwrap_or(0.0);
     let thetay_deg = hdr.get_f64("THETAY").unwrap_or(0.0);
     let mask_weighted = hdr
-        .get_str("MASKWT")
-        .map(|s| s.trim().eq_ignore_ascii_case("YES"))
+        .get_i64("MASKWT")
+        .map(|v| v != 0)
+        .or_else(|| {
+            hdr.get_str("MASKWT")
+                .map(|s| s.trim().eq_ignore_ascii_case("YES"))
+        })
         .unwrap_or(true);
-    let badpix_threshold = hdr.get_i64("BADPIXTH").unwrap_or(0).clamp(0, 255) as u8;
+    let badpix_threshold = hdr
+        .get_i64("PIXTHRES")
+        .or_else(|| hdr.get_i64("BADPIXTH"))
+        .unwrap_or(0)
+        .clamp(0, 255) as u8;
     let gti_type = hdr
         .get_str("GTITYPE")
         .and_then(GtiType::parse)

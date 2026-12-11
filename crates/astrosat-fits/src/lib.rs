@@ -917,4 +917,47 @@ mod tests {
             Err(FitsError::InvalidHeader(_))
         ));
     }
+
+    #[test]
+    fn spectrum_stat_err_unit_and_creator_version() {
+        let meta = OgipMeta::default();
+        assert_eq!(
+            meta.creator,
+            concat!("astrosat-rs ", env!("CARGO_PKG_VERSION"))
+        );
+
+        let spec_meta = SpectrumMeta {
+            detchans: 3,
+            tlmin1: 0,
+            tlmax1: 2,
+            ..Default::default()
+        };
+        let counts_hdu = build_spectrum_hdu(
+            "SPECTRUM",
+            &[0, 1, 2],
+            SpectrumData::Counts(vec![10, 20, 30]),
+            Some(&[3.16, 4.47, 5.48]),
+            None,
+            None,
+            &meta,
+            &spec_meta,
+        )
+        .unwrap();
+        assert_eq!(counts_hdu.header.get_str("TUNIT2"), Some("count"));
+        assert_eq!(counts_hdu.header.get_str("TUNIT3"), Some("count"));
+
+        let rate_hdu = build_spectrum_hdu(
+            "SPECTRUM",
+            &[0, 1, 2],
+            SpectrumData::Rate(vec![1.0, 2.0, 3.0]),
+            Some(&[0.1, 0.2, 0.3]),
+            None,
+            None,
+            &meta,
+            &spec_meta,
+        )
+        .unwrap();
+        assert_eq!(rate_hdu.header.get_str("TUNIT2"), Some("count/s"));
+        assert_eq!(rate_hdu.header.get_str("TUNIT3"), Some("count/s"));
+    }
 }

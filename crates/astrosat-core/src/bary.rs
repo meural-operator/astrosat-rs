@@ -133,6 +133,22 @@ pub fn fk5_to_icrs(v_fk5: [f64; 3]) -> [f64; 3] {
     [x / norm, y / norm, z / norm]
 }
 
+/// Apply Standish's inverse DE405/ICRS -> DE200/FK5 frame rotation (`as1bary/bary.c:c405to200`).
+///
+/// `dir_fk5 = dir_icrs - eps x dir_icrs`, where `eps = (0.002, 0.012, 0.006) / 206265.0`.
+pub fn icrs_to_fk5(v_icrs: [f64; 3]) -> [f64; 3] {
+    let rx = 0.002 / 206_265.0;
+    let ry = 0.012 / 206_265.0;
+    let rz = 0.006 / 206_265.0;
+
+    let x = v_icrs[0] - ry * v_icrs[2] + rz * v_icrs[1];
+    let y = v_icrs[1] - rz * v_icrs[0] + rx * v_icrs[2];
+    let z = v_icrs[2] - rx * v_icrs[1] + ry * v_icrs[0];
+
+    let norm = (x * x + y * y + z * z).sqrt();
+    [x / norm, y / norm, z / norm]
+}
+
 #[inline]
 fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
@@ -227,14 +243,21 @@ impl BaryCalculator {
         orbit: OrbitTable,
         ephem: BaryEphemeris,
     ) -> Self {
-        // JPL DE200 is natively in the FK5/J2000 dynamical frame, so skip FK5->ICRS bias rotation
-        // when `frame == CoordFrame::Fk5` and `ephem` is DE200 (matching as1bary/axBary.c:339-354).
-        let effective_frame = match (&ephem, frame) {
-            (BaryEphemeris::JplDe(de), CoordFrame::Fk5) if de.numde == 200 => CoordFrame::Icrs,
-            _ => frame,
+        // JPL DE200 is natively in the FK5/J2000 dynamical frame, whereas DE405+ and the
+        // built-in analytical ephemeris are in ICRS. Rotate the target unit vector into the
+        // ephemeris frame so source and Earth/Sun vectors share a common inertial frame
+        // (matching as1bary/axBary.c:339-354).
+        let source_icrs = match (&ephem, frame) {
+            (BaryEphemeris::JplDe(de), CoordFrame::Fk5) if de.numde == 200 => {
+                source_unit_vector_icrs(ra_deg, dec_deg, CoordFrame::Icrs)
+            }
+            (BaryEphemeris::JplDe(de), CoordFrame::Icrs) if de.numde == 200 => {
+                icrs_to_fk5(source_unit_vector_icrs(ra_deg, dec_deg, CoordFrame::Icrs))
+            }
+            _ => source_unit_vector_icrs(ra_deg, dec_deg, frame),
         };
         Self {
-            source_icrs: source_unit_vector_icrs(ra_deg, dec_deg, effective_frame),
+            source_icrs,
             orbit,
             ephem,
             time_frame: TimeFrame::default(),
@@ -1167,6 +1190,9 @@ pub fn barycenter_fits_with_options(
 
         out_hdus.push(hdu);
     }
+
+    // Release input file/mmap handle before writing so same-path overwrites cannot truncate an active Mmap.
+    drop(fits);
 
     // Fallback to GTI bounds if no TIME column was present (GTI-only FITS).
     let global_tstart = global_tstart.or(gti_fallback_tstart);

@@ -2347,6 +2347,23 @@ fn m4_auth_non_loopback_csrf_and_content_type() {
     );
     assert_eq!(st, 403);
 
+    // DNS-rebinding Host checks also apply to GET /api/* routes -> 403
+    let (st, _, _) = http_raw(
+        saddr,
+        "GET /api/browse HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n",
+    );
+    assert_eq!(st, 403);
+    let (st, _, _) = http_raw(
+        saddr,
+        "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:1\r\nConnection: close\r\n\r\n",
+    );
+    assert_eq!(st, 403);
+    let (st, _, _) = http_raw(
+        saddr,
+        &format!("GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"),
+    );
+    assert_eq!(st, 200);
+
     // Cross-origin Origin, null Origin, mismatched Origin port, cross-origin Referer -> 403
     for hdr_line in [
         format!("Origin: http://evil.example:{port}"),

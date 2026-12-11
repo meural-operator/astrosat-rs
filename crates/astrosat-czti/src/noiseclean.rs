@@ -932,7 +932,7 @@ pub fn flickpixclean_quad_with_gti(
 }
 
 /// Step 5 of Generalized v3.0: `czteventsep` — separates single events and Compton-scattered
-/// double events occurring within `double_time_sec` (default `40 us`, pipeline supports `30-40 us`).
+/// double events occurring within `double_time_sec` (default `30 us`, pipeline supports `30-40 us`).
 /// Residual 3+ event bursts within `double_time_sec` are suppressed from both singles and doubles.
 pub fn eventsep_quad(events: &QuadEvents, double_time_sec: f64) -> (QuadEvents, QuadEvents) {
     let n = events.len();

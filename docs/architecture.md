@@ -140,5 +140,5 @@ Implemented in [`crates/astrosat-core/src/`](../crates/astrosat-core/src/lib.rs)
 ## 5. Zero-Dependency Design & Conformance
 
 * **No External Shared Libraries**: No `libcfitsio.so`, `libglog.so`, `libpil.a`, `libgfortran`, or `$HEADAS` runtime environment is required (linking only standard glibc/libm/libgcc).
-* **No Subprocess File Hacking**: Legacy Fortran `call system('rm ...')` workarounds and fixed-size static array bounds (`parameter (nn=1000000, ns=9740000, nl=10000000)` in `laxpcl1.f`) are eliminated in favor of dynamically sized Rust `Vec`s and deterministic atomic file writes.
+* **No Subprocess File Hacking**: Legacy Fortran `call system('rm ...')` workarounds and fixed-size static array bounds (`parameter (nn=1000000, ns=9740000, nl=10000000)` in `laxpcl1.f`) are eliminated in favor of dynamically sized Rust `Vec`s and deterministic FITS file writes.
 * **Verified Standards Conformance**: All generated FITS products include standard FITS 4.0 `DATASUM`/`CHECKSUM` cards and pass both `astrosat validate --strict` (`astrosat_fits::validate_ogip`) and NASA HEASARC `fitsverify 4.22` (`0 warnings, 0 errors`).

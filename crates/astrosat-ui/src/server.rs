@@ -1,14 +1,12 @@
 //! Lightweight, multi-threaded `tiny_http` server and REST router for `astrosat-ui`.
 
-use std::collections::hash_map::RandomState;
-use std::hash::{BuildHasher, Hasher};
 use std::net::{IpAddr, SocketAddr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use anyhow::{anyhow, bail, Result};
 use tiny_http::{Method, Request, Response, Server, StatusCode};
@@ -122,7 +120,7 @@ impl UiServer {
         let non_loopback = !is_loopback_host(host_trimmed) || !addr.ip().is_loopback();
         let (auth_token, auto_generated) = match explicit_token {
             Some(tok) => (Some(tok), false),
-            None if non_loopback => (Some(generate_bearer_token()), true),
+            None if non_loopback => (Some(generate_bearer_token()?), true),
             None => (None, false),
         };
 
@@ -316,17 +314,17 @@ fn resolve_allowed_dirs(raw_dirs: &[PathBuf]) -> Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-fn generate_bearer_token() -> String {
+fn generate_bearer_token() -> Result<String> {
     let mut bytes = [0u8; 32];
     if !fill_os_random(&mut bytes) {
-        fill_fallback_random(&mut bytes);
+        bail!("failed to obtain OS cryptographic randomness for UI bearer token");
     }
     let mut hex = String::with_capacity(64);
     for b in bytes {
         use std::fmt::Write as _;
         let _ = write!(&mut hex, "{b:02x}");
     }
-    hex
+    Ok(hex)
 }
 
 #[cfg(unix)]
@@ -365,29 +363,6 @@ fn fill_os_random(buf: &mut [u8]) -> bool {
 #[cfg(not(any(unix, windows)))]
 fn fill_os_random(_buf: &mut [u8]) -> bool {
     false
-}
-
-fn fill_fallback_random(buf: &mut [u8]) {
-    let pid = std::process::id() as u64;
-    let now_ns = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0);
-    let stack_addr = (&pid as *const u64) as usize as u64;
-    let mut seed = now_ns ^ pid.rotate_left(17) ^ stack_addr.rotate_left(31);
-    for chunk in buf.chunks_mut(8) {
-        let h = RandomState::new().build_hasher().finish();
-        seed ^= h.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        // SplitMix64 diffusion
-        let mut z = seed;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^= z >> 31;
-        let bytes = z.to_le_bytes();
-        for (dst, &src) in chunk.iter_mut().zip(bytes.iter()) {
-            *dst = src;
-        }
-    }
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -603,11 +578,11 @@ fn route_request(req: &mut Request, state: &AppState) -> Response<std::io::Curso
                 return resp;
             }
         }
+        let host_auth = match validate_host_header(req, &state.bind_host, state.bound_addr) {
+            Ok(h) => h,
+            Err(e) => return json_error(&e),
+        };
         if method == Method::Post {
-            let host_auth = match validate_host_header(req, &state.bind_host, state.bound_addr) {
-                Ok(h) => h,
-                Err(e) => return json_error(&e),
-            };
             if let Err(e) = validate_origin_header(req, &host_auth, state.bound_addr) {
                 return json_error(&e);
             }

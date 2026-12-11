@@ -12,10 +12,10 @@ pub mod time;
 pub mod toml_lite;
 
 pub use bary::{
-    barycenter_fits, barycenter_fits_with_options, fk5_to_icrs, source_unit_vector_icrs,
-    BaryCalculator, BaryCorrection, BaryEphemeris, BaryExtraOptions, BaryFitsOptions,
-    BaryFitsSummary, CoordFrame, EphemerisKind, InputTimeSys, JplDeEphemeris, SolarSystemState,
-    TimeFrame, TimeUnit, AU_M, C_LIGHT, GM_SUN_OVER_C3,
+    barycenter_fits, barycenter_fits_with_options, fk5_to_icrs, icrs_to_fk5,
+    source_unit_vector_icrs, BaryCalculator, BaryCorrection, BaryEphemeris, BaryExtraOptions,
+    BaryFitsOptions, BaryFitsSummary, CoordFrame, EphemerisKind, InputTimeSys, JplDeEphemeris,
+    SolarSystemState, TimeFrame, TimeUnit, AU_M, C_LIGHT, GM_SUN_OVER_C3,
 };
 pub use caldb::{CaldbEntry, CaldbIndex};
 pub use error::{CoreError, Result};
@@ -1520,5 +1520,68 @@ mod tests {
             "TIMEUNIT='d' + clock_file shift mismatch: {} s",
             (t_days_clk - t_days_base) * SECS_PER_DAY
         );
+    }
+
+    #[test]
+    fn icrs_fk5_roundtrip_and_inplace_barycenter_overwrite() {
+        let v = source_unit_vector_icrs(83.6331, 22.0145, CoordFrame::Icrs);
+        let rt1 = fk5_to_icrs(icrs_to_fk5(v));
+        let rt2 = icrs_to_fk5(fk5_to_icrs(v));
+        for k in 0..3 {
+            assert!(
+                (rt1[k] - v[k]).abs() < 1e-13,
+                "fk5_to_icrs(icrs_to_fk5) drift: {}",
+                (rt1[k] - v[k]).abs()
+            );
+            assert!(
+                (rt2[k] - v[k]).abs() < 1e-13,
+                "icrs_to_fk5(fk5_to_icrs) drift: {}",
+                (rt2[k] - v[k]).abs()
+            );
+        }
+
+        // Verify same-path in-place barycenter overwrite drops the input Mmap cleanly before writing.
+        let dir = tempfile::tempdir().unwrap();
+        let orb_path = dir.path().join("sat.orb");
+        let evt_path = dir.path().join("inplace.evt");
+        let t0 = 190_000_000.0;
+        let orb_hdu = astrosat_fits::build_orbit_hdu(
+            &[t0, t0 + 100.0],
+            &[[7_000_000.0, 0.0, 0.0], [7_000_000.0, 0.0, 0.0]],
+            &[[0.0, 7500.0, 0.0], [0.0, 7500.0, 0.0]],
+            &OgipMeta::default(),
+        )
+        .unwrap();
+        write_fits(&orb_path, &mut [Hdu::empty_primary(), orb_hdu], false).unwrap();
+
+        let evt_hdu = BinTableBuilder::new("EVENTS")
+            .add_f64("TIME", Some("s"), vec![t0 + 10.0, t0 + 20.0])
+            .header_str("TIMESYS", "UTC", "")
+            .header_str("TIMEUNIT", "s", "")
+            .header_i64("MJDREFI", 55197, "")
+            .header_f64("MJDREFF", 0.0, "")
+            .header_f64("TSTART", t0 + 10.0, "")
+            .header_f64("TSTOP", t0 + 20.0, "")
+            .build()
+            .unwrap();
+        write_fits(&evt_path, &mut [Hdu::empty_primary(), evt_hdu], false).unwrap();
+
+        let summary = barycenter_fits(
+            &evt_path,
+            &evt_path,
+            &orb_path,
+            83.6331,
+            22.0145,
+            &BaryFitsOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(summary.events_corrected, 2);
+
+        let reread = FitsFile::open(&evt_path).unwrap();
+        let h1 = reread.hdu(1).unwrap();
+        assert_eq!(h1.header().get_str("TIMESYS"), Some("TDB"));
+        let times = h1.as_bintable().unwrap().read_col_f64("TIME").unwrap();
+        assert_eq!(times.len(), 2);
+        assert!((times[0] - (t0 + 10.0)).abs() > 1.0);
     }
 }

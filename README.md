@@ -207,7 +207,7 @@ Derived neutron-star parameters recovered directly from AstroSat photons:
 
 ## Companion Repositories Built on `astrosat-rs`
 
-Three standalone Rust repositories build directly on `astrosat-fits`, `astrosat-core`, and `astrosat-laxpc` for autonomous navigation, compact-object spectral-timing, and hard X-ray transient analysis using public archival AstroSat telemetry:
+Three standalone Rust repositories build directly on `astrosat-rs` library crates (`xnav-india` on `astrosat-fits`, `astrosat-core`, and `astrosat-laxpc`; `bh-radar` and `daksha-sentinel` on `astrosat-fits`) for autonomous navigation, compact-object spectral-timing, and hard X-ray transient analysis using public archival AstroSat telemetry:
 
 | Repository | Scope | Summary of Validated Results |
 | :--- | :--- | :--- |
