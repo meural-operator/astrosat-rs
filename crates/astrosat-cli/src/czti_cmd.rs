@@ -422,6 +422,13 @@ fn run_czti_full(
     cfg.pixclean.write_double_evt = write_double_evt;
     cfg.noiseclean.write_double_evt = write_double_evt;
 
+    if let Some(sb) = args.small_bunch_time_det.or(fc.small_bunch_time_det) {
+        if !sb.is_finite() || !(0.0..=1.0).contains(&sb) {
+            bail!("--small-bunch-time-det must be finite in [0.0, 1.0] s, got {sb}");
+        }
+        cfg.noiseclean.small_bunch_time_det = sb;
+    }
+
     if let Some(al) = args.algo {
         cfg.evt_sel_algo = match al {
             CztiAlgoArg::Default => EventSelectionAlgo::Default,
@@ -951,6 +958,28 @@ fn run_czti_clean(args: &CztiCleanArgs) -> Result<CztiStageCountsReport> {
         CztiGtiTypeArg::Common => GtiType::Common,
         CztiGtiTypeArg::Quad => GtiType::Quad,
     };
+    let small_bunch_time_det = if let Some(sb) = args.small_bunch_time_det {
+        if !sb.is_finite() || !(0.0..=1.0).contains(&sb) {
+            bail!("--small-bunch-time-det must be finite in [0.0, 1.0] s, got {sb}");
+        }
+        sb
+    } else {
+        NoiseCleanConfig::default().small_bunch_time_det
+    };
+    if algo == EventSelectionAlgo::Generalized {
+        if let Ok(fits) = astrosat_fits::FitsFile::open(&args.input) {
+            let already_datasel = fits
+                .hdu(0)
+                .ok()
+                .and_then(|h| h.header().get_str("GTITYPE"))
+                .is_some();
+            if already_datasel {
+                let msg = "Input event file already carries GTITYPE (post-datasel); for exact `czti run --algo generalized` parity, pass pre-datasel `*_bc.evt` with `--gti` so `noisypixclean` runs before `datasel`.";
+                tracing::warn!("{msg}");
+                eprintln!("WARNING: {msg}");
+            }
+        }
+    }
     let cfg = CleanStageConfig {
         algo,
         gti_type,
@@ -966,6 +995,7 @@ fn run_czti_clean(args: &CztiCleanArgs) -> Result<CztiStageCountsReport> {
         },
         noiseclean: NoiseCleanConfig {
             write_double_evt: args.write_double_evt,
+            small_bunch_time_det,
             ..Default::default()
         },
     };

@@ -78,6 +78,20 @@ mod tests {
     }
 
     #[test]
+    fn checksum_matches_canonical_seaman_pence_rots_vectors() {
+        // Canonical Seaman, Pence & Rots (2012, FITS 4.0 Appendix A.7.2) disjoint-pair
+        // encoding vectors exercising both excluded ASCII ranges (0x3A..=0x40 and 0x5B..=0x60),
+        // verified byte-for-byte against Astropy 8.0.3 and HEASARC fitsverify 4.22.
+        assert_eq!(encode_checksum(0x0000_0000), "0000000000000000");
+        assert_eq!(encode_checksum(0x1234_5678), "N6AGN49EN4AEN49E");
+        assert_eq!(encode_checksum(0x34B8_FF00), "0Abr09Zo0Abo09Zo");
+        assert_eq!(encode_checksum(0xDEAD_BEEF), "kiafngVZkgadkgUZ");
+        assert_eq!(decode_checksum("N6AGN49EN4AEN49E").unwrap(), 0x1234_5678);
+        assert_eq!(decode_checksum("0Abr09Zo0Abo09Zo").unwrap(), 0x34B8_FF00);
+        assert_eq!(decode_checksum("kiafngVZkgadkgUZ").unwrap(), 0xDEAD_BEEF);
+    }
+
+    #[test]
     fn continue_long_string_roundtrip() {
         let long_val = "/data/caldb/czti/data/astrosat/czti/bcf/AS1cztbadpix20160526v01.fits_extra_long_comment_path_testing_continue_cards";
         assert!(long_val.len() > 80);

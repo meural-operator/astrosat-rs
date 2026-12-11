@@ -773,6 +773,7 @@
       czti.entry_stage = Number($('czti-entry-stage').value);
       czti.exit_stage = Number($('czti-exit-stage').value);
       czti.algo = $('czti-algo').value;
+      setNum('small_bunch_time_det', 'czti-small-bunch');
       czti.gti_type = $('czti-gti-type').value;
       setNum('ra_deg', 'czti-ra');
       setNum('dec_deg', 'czti-dec');
@@ -1325,6 +1326,7 @@
     $('czti-exit-stage').value = '3';
     $('czti-gti-type').value = 'quad';
     $('czti-algo').value = 'default';
+    $('czti-small-bunch').value = '';
     $('czti-ra').value = '';
     $('czti-dec').value = '';
     $('czti-tbin').value = '1.0';
@@ -1419,6 +1421,7 @@
       if (c.exit_stage != null) setSelectChecked($('czti-exit-stage'), c.exit_stage, 'czti.exit_stage', warnings);
       if (c.gti_type != null) setSelectChecked($('czti-gti-type'), c.gti_type, 'czti.gti_type', warnings);
       if (c.algo != null) setSelectChecked($('czti-algo'), c.algo, 'czti.algo', warnings);
+      setIf('czti-small-bunch', c.small_bunch_time_det);
       setIf('czti-ra', c.ra_deg);
       setIf('czti-dec', c.dec_deg);
       setIf('czti-tbin', c.time_binsize);

@@ -55,13 +55,14 @@ pub use pipeline::{
 pub use products::{
     bin_events_raw, build_calibrated_events, build_lightcurve, build_spectrum,
     compute_bin_gap_fractions, compute_gti_frame_gap_loss, deadtime_correct_rate, deadtime_factor,
-    smooth_all_counts_for_deadtime, write_ascii_lc, write_ascii_pha, write_format_a_event_fits,
-    write_format_a_event_fits_with_channels, write_format_a_event_fits_with_options,
-    write_format_b_event_fits, write_gti_fits, write_lightcurve_fits, write_orbit_fits,
-    write_spectrum_fits, CalibratedEvent, LaxpcLightCurve, LaxpcSpectrum, RawBinnedCounts,
+    deadtime_factor_checked, smooth_all_counts_for_deadtime, write_ascii_lc, write_ascii_pha,
+    write_format_a_event_fits, write_format_a_event_fits_with_channels,
+    write_format_a_event_fits_with_options, write_format_b_event_fits, write_gti_fits,
+    write_lightcurve_fits, write_orbit_fits, write_spectrum_fits, write_spectrum_fits_with_quality,
+    CalibratedEvent, LaxpcLightCurve, LaxpcSpectrum, RawBinnedCounts,
 };
 pub use types::{
-    utc_to_mission_day, AnodeSelection, BackgroundMethod, EventFilter, LaxpcUnit, LaxpcWarning,
-    LaxpcWarningKind, BBC_BIN_SEC, DEADTIME_RATE_GUARD_CPS, DEFAULT_DEADTIME_SEC, L1_FRAME_SIZE,
-    STBG_CLOCK_HZ,
+    deadtime_saturation_rate_cps, utc_to_mission_day, AnodeSelection, BackgroundMethod,
+    EventFilter, LaxpcUnit, LaxpcWarning, LaxpcWarningKind, BBC_BIN_SEC, DEADTIME_MAX_LOAD_FRAC,
+    DEADTIME_RATE_GUARD_CPS, DEFAULT_DEADTIME_SEC, L1_FRAME_SIZE, STBG_CLOCK_HZ,
 };

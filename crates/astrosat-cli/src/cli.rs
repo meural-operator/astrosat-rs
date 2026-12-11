@@ -425,6 +425,9 @@ pub struct CztiRunArgs {
     /// Cleaning algorithm (`default` or `generalized`).
     #[arg(long, value_enum)]
     pub algo: Option<CztiAlgoArg>,
+    /// Generalized-mode post-small-bunch deadtime window in seconds (default: `0.0` for CZTI v3.0.1 parity; pass `0.001` for Ratheesh et al. 2021 cut).
+    #[arg(long, value_name = "SEC")]
+    pub small_bunch_time_det: Option<f64>,
     /// Source RA in degrees for bindata (defaults to MKF `RA_PNT` / event header).
     #[arg(long, allow_hyphen_values = true)]
     pub ra: Option<f64>,
@@ -609,6 +612,10 @@ pub struct CztiCleanArgs {
     pub out_double_evt: Option<PathBuf>,
     #[arg(long, value_enum, default_value_t = CztiAlgoArg::Default)]
     pub algo: CztiAlgoArg,
+    /// Generalized-mode post-small-bunch deadtime window in seconds (default: `0.0` for CZTI v3.0.1 parity; pass `0.001` for Ratheesh et al. 2021 cut).
+    /// Note: For `--algo generalized`, pass pre-`datasel` `*_bc.evt` with `--gti` so `noisypixclean` runs before `datasel`, matching `czti run` bit-for-bit.
+    #[arg(long, value_name = "SEC")]
+    pub small_bunch_time_det: Option<f64>,
     #[arg(long, value_enum, default_value_t = CztiGtiTypeArg::Quad)]
     pub gti_type: CztiGtiTypeArg,
 }
@@ -1202,6 +1209,50 @@ mod tests {
                 assert_eq!(args.input.len(), 2);
             }
             _ => panic!("expected Czti Flagbadpix"),
+        }
+
+        let czti_sb = Cli::try_parse_from([
+            "astrosat",
+            "czti",
+            "run",
+            "--algo",
+            "generalized",
+            "--small-bunch-time-det",
+            "0.001",
+        ])
+        .unwrap();
+        match czti_sb.command {
+            TopCommand::Czti {
+                command: CztiCommand::Run(args),
+            } => {
+                assert_eq!(args.small_bunch_time_det, Some(0.001));
+            }
+            _ => panic!("expected Czti Run"),
+        }
+
+        let czti_clean_sb = Cli::try_parse_from([
+            "astrosat",
+            "czti",
+            "clean",
+            "-i",
+            "in_bc.evt",
+            "--caldb",
+            "caldb",
+            "-o",
+            "out.evt",
+            "--algo",
+            "generalized",
+            "--small-bunch-time-det",
+            "0.001",
+        ])
+        .unwrap();
+        match czti_clean_sb.command {
+            TopCommand::Czti {
+                command: CztiCommand::Clean(args),
+            } => {
+                assert_eq!(args.small_bunch_time_det, Some(0.001));
+            }
+            _ => panic!("expected Czti Clean"),
         }
     }
 }

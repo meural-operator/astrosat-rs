@@ -1556,3 +1556,118 @@ fn format_a_gti_intersection_disjoint_fallback_and_nul_minus_2_corr_lcsr() {
         .any(|w| w.kind == LaxpcWarningKind::DisjointFormatAGti));
     assert!(res_disjoint.format_a_total_events > 0);
 }
+
+#[test]
+fn deadtime_dynamic_saturation_guard_and_ogip_quality_flags() {
+    // 1. Dynamic threshold scales with active deadtime constant tau
+    assert!((deadtime_saturation_rate_cps(43.0e-6) - 23_000.0).abs() < 1e-9);
+    assert!((deadtime_saturation_rate_cps(20.0e-6) - 49_450.0).abs() < 1e-6);
+    assert!((deadtime_saturation_rate_cps(100.0e-6) - 9_890.0).abs() < 1e-6);
+    assert!(deadtime_saturation_rate_cps(0.0).is_infinite());
+
+    // At tau = 20 us, 25,000 cps is 50% load (not saturated: factor = 2.0)
+    let (f_20, sat_20) = deadtime_factor_checked(25_000.0, 20.0e-6);
+    assert!(!sat_20);
+    assert!((f_20 - 2.0).abs() < 1e-12);
+    // At tau = 100 us, 10,000 cps exceeds 0.989 load -> saturated
+    let (f_100, sat_100) = deadtime_factor_checked(10_000.0, 100.0e-6);
+    assert!(sat_100);
+    assert_eq!(f_100, 1.0);
+
+    // 2. Saturated spectrum flags `deadtime_saturated` and writes QUALITY=2, DEADAPP=F
+    let mut events = Vec::with_capacity(200);
+    for i in 0..200 {
+        events.push(EaEvent {
+            time_ins: 100.0 + (i as f64) * 0.0005,
+            pha: 100,
+            anode: 1,
+            kind: EventKind::Single,
+            unit_id: 1,
+        });
+    }
+    // 200 counts in 0.1 s -> 2,000 cps; with custom tau = 500 us, tau*R = 1.0 >= 0.989 -> saturated
+    let spec = build_spectrum(
+        &events,
+        &[(100.0, 100.1)],
+        &[],
+        LaxpcUnit::Lxp10,
+        &EventFilter::default(),
+        256,
+        500.0e-6,
+    )
+    .unwrap();
+    assert!(spec.deadtime_saturated);
+
+    let dir = tempdir().unwrap();
+    let spec_path = dir.path().join("sat.spec");
+    let meta = OgipMeta {
+        instrume: "LAXPC".into(),
+        tstart: 100.0,
+        tstop: 100.1,
+        exposure: 0.1,
+        ..Default::default()
+    };
+    write_spectrum_fits_with_quality(
+        &spec_path,
+        LaxpcUnit::Lxp10,
+        &spec.selected_rate,
+        &spec.selected_stat_err,
+        spec.exposure_sec,
+        500.0e-6,
+        &EventFilter::default(),
+        "NONE",
+        "NONE",
+        &meta,
+        spec.deadtime_saturated,
+    )
+    .unwrap();
+    let f_spec = FitsFile::open(&spec_path).unwrap();
+    assert!(validate_ogip(&f_spec).is_empty());
+    let spec_hdr = f_spec.hdu_by_name("SPECTRUM").unwrap().header();
+    assert_eq!(spec_hdr.get_i64("QUALITY"), Some(2));
+    assert_eq!(spec_hdr.get_bool("DEADAPP"), Some(false));
+
+    // 3. Light curve with one normal bin + one saturated bin masks saturated bin as NaN + QUALITY=2
+    let raw = RawBinnedCounts {
+        t0_ins: 100.0,
+        tbin: 1.0,
+        selected_counts: vec![500.0, 12_000.0],
+        all_main_counts: vec![500.0, 12_000.0],
+    };
+    let lc = build_lightcurve(
+        &raw,
+        &[(99.0, 103.0)],
+        &[],
+        LaxpcUnit::Lxp10,
+        100.0e-6,
+        |t| t + 1000.0,
+        None,
+    );
+    assert_eq!(lc.saturated_bins, 1);
+    assert_eq!(lc.bin_saturated, vec![false, true]);
+    assert!(lc.rate_cps[0].is_finite() && lc.rate_cps[0] > 500.0);
+    assert!(lc.rate_cps[1].is_nan());
+    assert!(lc.error_cps[1].is_nan());
+    assert!((lc.mean_rate_cps - lc.rate_cps[0]).abs() < 1e-9);
+
+    let lc_path = dir.path().join("sat.lcurv");
+    write_lightcurve_fits(
+        &lc_path,
+        &lc,
+        &lc.rate_cps,
+        &lc.error_cps,
+        &[(1100.0, 1102.0)],
+        &EventFilter::default(),
+        100.0e-6,
+        false,
+        &meta,
+    )
+    .unwrap();
+    let f_lc = FitsFile::open(&lc_path).unwrap();
+    assert!(validate_ogip(&f_lc).is_empty());
+    let bt = f_lc.hdu_by_name("RATE").unwrap().as_bintable().unwrap();
+    assert_eq!(bt.read_col_i16("QUALITY").unwrap(), vec![0, 2]);
+    let rates = bt.read_col_f64("RATE").unwrap();
+    assert!(rates[0].is_finite());
+    assert!(rates[1].is_nan());
+}

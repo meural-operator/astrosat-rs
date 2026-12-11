@@ -68,6 +68,13 @@ impl AppConfig {
                 )));
             }
         }
+        if let Some(sb) = self.czti.small_bunch_time_det {
+            if !sb.is_finite() || sb < 0.0 || sb > 1.0 {
+                return Err(CoreError::InvalidInput(format!(
+                    "czti.small_bunch_time_det must be finite in [0.0, 1.0], got {sb}"
+                )));
+            }
+        }
         if let Some(ref ot) = self.czti.output_type {
             let norm = ot.trim().to_ascii_lowercase();
             if !matches!(
@@ -421,6 +428,8 @@ pub struct CztiFileConfig {
     pub gti_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub algo: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub small_bunch_time_det: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ra_deg: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]

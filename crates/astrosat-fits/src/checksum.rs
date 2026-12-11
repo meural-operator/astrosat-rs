@@ -6,10 +6,11 @@ use crate::error::{FitsError, Result};
 /// FITS block size in bytes.
 pub const FITS_BLOCK_SIZE: usize = 2880;
 
-/// Excluded ASCII punctuation bytes in the 16-char CHECKSUM encoding.
-const fn is_excluded(b: u8) -> bool {
-    (b >= 0x3A && b <= 0x40) || (b >= 0x5B && b <= 0x60)
-}
+/// Excluded ASCII punctuation bytes in the 16-char CHECKSUM encoding (Seaman, Pence & Rots 2012).
+const EXCLUDE: [u8; 13] = [
+    0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, // : ; < = > ? @
+    0x5B, 0x5C, 0x5D, 0x5E, 0x5F, 0x60, // [ \ ] ^ _ `
+];
 
 /// Accumulate ones'-complement 32-bit big-endian sum over a byte slice.
 ///
@@ -56,27 +57,20 @@ pub fn encode_checksum(value: u32) -> String {
         let rem = b % 4;
         let mut ch = [quot + rem, quot, quot, quot];
 
-        // Eliminate excluded punctuation (0x3A..=0x40 and 0x5B..=0x60) while keeping
-        // the sum ch[0]+ch[1]+ch[2]+ch[3] invariant.
-        loop {
-            let mut changed = false;
-            for j in 0..4 {
-                for k in (j + 1)..4 {
-                    if is_excluded(ch[j]) || is_excluded(ch[k]) {
-                        if ch[j] < 0x7A && ch[k] > 0x30 {
-                            ch[j] += 1;
-                            ch[k] -= 1;
-                            changed = true;
-                        } else if ch[k] < 0x7A && ch[j] > 0x30 {
-                            ch[k] += 1;
-                            ch[j] -= 1;
-                            changed = true;
-                        }
+        // Eliminate excluded punctuation (0x3A..=0x40 and 0x5B..=0x60) using the exact
+        // canonical Seaman, Pence & Rots (2012, Appendix A.7.2) disjoint-pair adjustment
+        // so emitted CHECKSUM strings match both CFITSIO and Astropy byte-for-byte.
+        let mut check = true;
+        while check {
+            check = false;
+            for &x in &EXCLUDE {
+                for j in [0usize, 2usize] {
+                    if ch[j] == x || ch[j + 1] == x {
+                        ch[j] += 1;
+                        ch[j + 1] -= 1;
+                        check = true;
                     }
                 }
-            }
-            if !changed {
-                break;
             }
         }
 

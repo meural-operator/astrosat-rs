@@ -59,6 +59,7 @@ pub struct CztiJobParams {
     pub exit_stage: Option<u8>,
     pub gti_type: Option<String>,
     pub algo: Option<String>,
+    pub small_bunch_time_det: Option<f64>,
     pub ra_deg: Option<f64>,
     pub dec_deg: Option<f64>,
     pub time_binsize: Option<f64>,
@@ -605,6 +606,13 @@ fn format_czti_preview(p: &CztiJobParams, threads: Option<usize>) -> ApiResult<(
             )));
         }
     }
+    if let Some(sb) = p.small_bunch_time_det {
+        if !sb.is_finite() || !(0.0..=1.0).contains(&sb) {
+            return Err(ApiError::bad_request(
+                "small_bunch_time_det must be finite in [0.0, 1.0]",
+            ));
+        }
+    }
     if let Some(al) = non_empty(&p.algo) {
         if !al.eq_ignore_ascii_case("default") && !al.eq_ignore_ascii_case("generalized") {
             return Err(ApiError::bad_request(format!("invalid algo '{al}'")));
@@ -682,6 +690,10 @@ fn format_czti_preview(p: &CztiJobParams, threads: Option<usize>) -> ApiResult<(
     if let Some(v) = non_empty(&p.algo) {
         args.extend(["--algo".into(), sh_quote(v)]);
         toml.push_str(&format!("algo = {}\n", toml_quote(v)));
+    }
+    if let Some(v) = p.small_bunch_time_det.filter(|x| x.is_finite() && *x > 0.0) {
+        args.extend(["--small-bunch-time-det".into(), format!("{v}")]);
+        toml.push_str(&format!("small_bunch_time_det = {v}\n"));
     }
     if let Some(v) = p.ra_deg.filter(|x| x.is_finite()) {
         args.extend(["--ra".into(), format!("{v}")]);
@@ -1419,6 +1431,14 @@ fn prepare_job(
             }
             if let Some(al) = evt_sel_algo {
                 cfg.evt_sel_algo = al;
+            }
+            if let Some(sb) = p.small_bunch_time_det {
+                if !sb.is_finite() || !(0.0..=1.0).contains(&sb) {
+                    return Err(ApiError::bad_request(
+                        "small_bunch_time_det must be finite in [0.0, 1.0]",
+                    ));
+                }
+                cfg.noiseclean.small_bunch_time_det = sb;
             }
             if let Some((ra, dec)) = source_coords {
                 cfg.bindata.ra_src_deg = ra;

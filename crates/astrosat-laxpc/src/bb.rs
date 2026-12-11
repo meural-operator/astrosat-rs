@@ -5,7 +5,8 @@
 //! 32.768 s (`0.128 * 256 s`) bins, and computing deadtime-corrected ULD rates and quartile fractions.
 
 use crate::frames::OrderedFrame;
-use crate::types::{LaxpcUnit, BBC_BIN_SEC, DEADTIME_RATE_GUARD_CPS, L1_FRAME_SIZE, STBG_CLOCK_HZ};
+use crate::products::deadtime_factor;
+use crate::types::{LaxpcUnit, BBC_BIN_SEC, L1_FRAME_SIZE, STBG_CLOCK_HZ};
 use serde::{Deserialize, Serialize};
 
 /// A single decoded BBC record (emitted for every odd subframe `j = 1, 3, ..., 31`, 16 per frame).
@@ -224,13 +225,7 @@ impl BbcSeries {
             return 0.0;
         }
         let raw_counts = interp_linear(&self.bin_times_ins, &self.uld_counts, t_ins);
-        let mut rate = raw_counts / self.bin_sec;
-        if all_rate_cps < DEADTIME_RATE_GUARD_CPS {
-            let denom = 1.0 - deadtime_sec * all_rate_cps;
-            if denom > 0.0 {
-                rate /= denom;
-            }
-        }
+        let rate = (raw_counts / self.bin_sec) * deadtime_factor(all_rate_cps, deadtime_sec);
         rate.max(0.0)
     }
 
@@ -240,13 +235,7 @@ impl BbcSeries {
             return 0.0;
         }
         let raw_counts = interp_linear(&self.bin_times_ins, &self.rejected_counts, t_ins);
-        let mut rate = raw_counts / self.bin_sec;
-        if all_rate_cps < DEADTIME_RATE_GUARD_CPS {
-            let denom = 1.0 - deadtime_sec * all_rate_cps;
-            if denom > 0.0 {
-                rate /= denom;
-            }
-        }
+        let rate = (raw_counts / self.bin_sec) * deadtime_factor(all_rate_cps, deadtime_sec);
         rate.max(0.0)
     }
 

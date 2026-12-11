@@ -339,6 +339,9 @@ pub enum LaxpcWarningKind {
     MissingUnitSkipped,
     /// Format-A unit GTIs were disjoint; fell back to union GTI instead of empty intersection.
     DisjointFormatAGti,
+    /// Non-paralyzable deadtime load (`tau * R_all`) reached or exceeded `DEADTIME_MAX_LOAD_FRAC`;
+    /// affected spectrum (`QUALITY = 2`) or light-curve bins (`QUALITY = 2`, `RATE = NaN`) were flagged.
+    DeadtimeSaturated,
 }
 
 /// Structured non-fatal warning produced during LAXPC processing.
@@ -388,8 +391,28 @@ pub fn utc_to_mission_day(t_utc: f64) -> f64 {
 /// Default deadtime constant (43 microseconds, `laxpcl1.f:354`).
 pub const DEFAULT_DEADTIME_SEC: f64 = 43.0e-6;
 
-/// Singular rate guard for non-paralyzable deadtime (`23000 cps`, `laxpcl1.f:1303,1660`).
+/// Maximum fractional deadtime load (`tau * R_all < 0.989`) before non-paralyzable
+/// inversion `1 / (1 - tau * R_all)` enters saturation (`0.989 / 43 us = 23,000 cps`).
+pub const DEADTIME_MAX_LOAD_FRAC: f64 = 0.989;
+
+/// Nominal singular rate guard for non-paralyzable deadtime at `DEFAULT_DEADTIME_SEC`
+/// (`23,000 cps`, `laxpcl1.f:1303,1660`). Prefer [`deadtime_saturation_rate_cps`] for
+/// custom deadtime constants.
 pub const DEADTIME_RATE_GUARD_CPS: f64 = 23_000.0;
+
+/// Compute the dynamic deadtime saturation rate threshold (cps) for an active deadtime
+/// constant `deadtime_sec`: `DEADTIME_MAX_LOAD_FRAC / deadtime_sec`.
+///
+/// Equals `23,000 cps` at the nominal `43 us` deadtime and returns `f64::INFINITY` when
+/// deadtime correction is disabled (`deadtime_sec <= 0.0`).
+#[inline]
+pub fn deadtime_saturation_rate_cps(deadtime_sec: f64) -> f64 {
+    if deadtime_sec.is_finite() && deadtime_sec > 0.0 {
+        DEADTIME_MAX_LOAD_FRAC / deadtime_sec
+    } else {
+        f64::INFINITY
+    }
+}
 
 /// Standard LAXPC Level-1 frame size in bytes (both EA and BB modes).
 pub const L1_FRAME_SIZE: usize = 2242;

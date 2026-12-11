@@ -7,7 +7,7 @@
 
 use crate::ea::{passes_event_filter, EaEvent, EventKind};
 use crate::error::{LaxpcError, Result};
-use crate::types::{AnodeSelection, EventFilter, LaxpcUnit, DEADTIME_RATE_GUARD_CPS};
+use crate::types::{AnodeSelection, EventFilter, LaxpcUnit, DEADTIME_MAX_LOAD_FRAC};
 use astrosat_fits::{
     apply_ogip_meta, build_gti_hdu, build_orbit_hdu, write_fits, BinTableBuilder, Hdu, OgipMeta,
 };
@@ -17,29 +17,45 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
-/// Apply non-paralyzable deadtime correction $R_{\text{corr}} = R_{\text{obs}} / (1 - \tau R_{\text{all}})$,
-/// guarding against the $R_{\text{all}} \ge 23000\text{ cps}$ singularity (`laxpcl1.f:917,1303,1660`).
+/// Evaluate the non-paralyzable deadtime correction factor `f_cd = 1 / (1 - tau * R_all)`,
+/// returning `(factor, saturated)`.
+///
+/// The guard scales dynamically with the active `deadtime_sec` (`tau * R_all < DEADTIME_MAX_LOAD_FRAC`,
+/// matching `23,000 cps` at nominal `tau = 43 us`). When saturated (`tau * R_all >= 0.989`),
+/// returns `(1.0, true)` so callers can emit a warning and flag affected OGIP products rather
+/// than silently outputting uncorrected rates.
 #[inline]
-pub fn deadtime_correct_rate(obs_rate_cps: f64, all_rate_cps: f64, deadtime_sec: f64) -> f64 {
-    if all_rate_cps > 0.0 && all_rate_cps < DEADTIME_RATE_GUARD_CPS {
-        let denom = 1.0 - deadtime_sec * all_rate_cps;
+pub fn deadtime_factor_checked(all_rate_cps: f64, deadtime_sec: f64) -> (f64, bool) {
+    if !deadtime_sec.is_finite()
+        || deadtime_sec <= 0.0
+        || !all_rate_cps.is_finite()
+        || all_rate_cps <= 0.0
+    {
+        return (1.0, false);
+    }
+    let load = deadtime_sec * all_rate_cps;
+    if load < DEADTIME_MAX_LOAD_FRAC {
+        let denom = 1.0 - load;
         if denom > 0.0 {
-            return obs_rate_cps / denom;
+            return (1.0 / denom, false);
         }
     }
-    obs_rate_cps
+    (1.0, true)
 }
 
-/// Compute deadtime correction factor $f_{\text{cd}} = 1 / (1 - \tau R_{\text{all}})$, guarded at 23000 cps.
+/// Apply non-paralyzable deadtime correction $R_{\text{corr}} = R_{\text{obs}} / (1 - \tau R_{\text{all}})$,
+/// guarding dynamically against the $\tau R_{\text{all}} \ge 0.989$ singularity (`23,000 cps` at `43 us`).
+#[inline]
+pub fn deadtime_correct_rate(obs_rate_cps: f64, all_rate_cps: f64, deadtime_sec: f64) -> f64 {
+    let (fcd, _) = deadtime_factor_checked(all_rate_cps, deadtime_sec);
+    obs_rate_cps * fcd
+}
+
+/// Compute deadtime correction factor $f_{\text{cd}} = 1 / (1 - \tau R_{\text{all}})$,
+/// guarded dynamically at $\tau R_{\text{all}} < 0.989$ (`23,000 cps` at `43 us`).
 #[inline]
 pub fn deadtime_factor(all_rate_cps: f64, deadtime_sec: f64) -> f64 {
-    if all_rate_cps > 0.0 && all_rate_cps < DEADTIME_RATE_GUARD_CPS {
-        let denom = 1.0 - deadtime_sec * all_rate_cps;
-        if denom > 0.0 {
-            return 1.0 / denom;
-        }
-    }
-    1.0
+    deadtime_factor_checked(all_rate_cps, deadtime_sec).0
 }
 
 /// Compute total overlap duration between a sorted list of `[start, stop]` GTI intervals
@@ -154,6 +170,9 @@ pub struct LaxpcSpectrum {
     pub total_corrected_rate_cps: f64,
     /// Deadtime correction factor applied (`1 / (1 - tau * R_all)`).
     pub deadtime_factor: f64,
+    /// `true` if `deadtime_sec * raw_all_rate >= DEADTIME_MAX_LOAD_FRAC` caused deadtime inversion to saturate.
+    #[serde(default)]
+    pub deadtime_saturated: bool,
     /// Per-channel, per-anode deadtime-corrected count rates `[num_channels][11]`
     /// (columns `0..10` = A1..A10, column `10` = sum A1..A7).
     pub anode_rates: Vec<[f64; 11]>,
@@ -237,7 +256,7 @@ pub fn build_spectrum(
     } else {
         0.0
     };
-    let fcd = deadtime_factor(raw_all_rate, deadtime_sec);
+    let (fcd, deadtime_saturated) = deadtime_factor_checked(raw_all_rate, deadtime_sec);
     let total_corrected_rate_cps = raw_all_rate * fcd;
 
     let ncf = 1024 / num_channels;
@@ -291,6 +310,7 @@ pub fn build_spectrum(
         total_raw_counts: total_main_counts,
         total_corrected_rate_cps,
         deadtime_factor: fcd,
+        deadtime_saturated,
         anode_rates,
         selected_rate,
         selected_stat_err,
@@ -317,8 +337,14 @@ pub struct LaxpcLightCurve {
     pub bkg_rate_cps: Option<Vec<f64>>,
     /// Total raw filtered counts across all GTI bins.
     pub total_counts: u64,
-    /// Mean deadtime-corrected rate across GTI bins.
+    /// Mean deadtime-corrected rate across non-saturated GTI bins.
     pub mean_rate_cps: f64,
+    /// Number of GTI bins where non-paralyzable deadtime saturated (`RATE = NaN`, `QUALITY = 2`).
+    #[serde(default)]
+    pub saturated_bins: usize,
+    /// Per-bin deadtime saturation flags (same length as `time_utc`).
+    #[serde(default)]
+    pub bin_saturated: Vec<bool>,
 }
 
 /// Raw binned counts across the full observation timeline (before GTI trimming).
@@ -457,6 +483,8 @@ where
     let mut error_cps = Vec::new();
     let mut fracexp = Vec::new();
     let mut bkg_out = raw_bkg_per_bin.map(|_| Vec::new());
+    let mut bin_saturated = Vec::new();
+    let mut saturated_bins = 0usize;
     let mut total_counts = 0u64;
 
     for i in 0..nt {
@@ -467,24 +495,35 @@ where
         }
         let obs_rate = co_adj[i] / tbin;
         let all_rate = coall_smooth[i] / tbin;
-        let corr_rate = deadtime_correct_rate(obs_rate, all_rate, deadtime_sec);
-        let err = (corr_rate / tbin).max(0.0).sqrt();
+        let (fcd, saturated) = deadtime_factor_checked(all_rate, deadtime_sec);
+        let (corr_rate, err) = if saturated {
+            saturated_bins += 1;
+            (f64::NAN, f64::NAN)
+        } else {
+            let r = obs_rate * fcd;
+            (r, (r / tbin).max(0.0).sqrt())
+        };
 
         time_ins.push(tc);
         time_utc.push(ins_to_utc(tc));
         rate_cps.push(corr_rate);
         error_cps.push(err);
         fracexp.push((1.0 - gap_fracs[i]).clamp(0.0, 1.0));
+        bin_saturated.push(saturated);
         if let (Some(src_bk), Some(dst_bk)) = (raw_bkg_per_bin, bkg_out.as_mut()) {
             dst_bk.push(src_bk.get(i).copied().unwrap_or(0.0));
         }
         total_counts += co_adj[i].round() as u64;
     }
 
-    let mean_rate_cps = if rate_cps.is_empty() {
+    let (valid_sum, valid_n) = rate_cps
+        .iter()
+        .filter(|r| r.is_finite())
+        .fold((0.0_f64, 0usize), |(s, n), &r| (s + r, n + 1));
+    let mean_rate_cps = if valid_n == 0 {
         0.0
     } else {
-        rate_cps.iter().sum::<f64>() / (rate_cps.len() as f64)
+        valid_sum / (valid_n as f64)
     };
 
     LaxpcLightCurve {
@@ -498,6 +537,8 @@ where
         bkg_rate_cps: bkg_out,
         total_counts,
         mean_rate_cps,
+        saturated_bins,
+        bin_saturated,
     }
 }
 
@@ -721,6 +762,37 @@ pub fn write_spectrum_fits(
     backfile: &str,
     meta: &OgipMeta,
 ) -> Result<()> {
+    write_spectrum_fits_with_quality(
+        path,
+        unit,
+        rates,
+        stat_err,
+        exposure_sec,
+        deadtime_sec,
+        filter,
+        respfile,
+        backfile,
+        meta,
+        false,
+    )
+}
+
+/// Write an OGIP 1.2.0 `SPECTRUM` FITS file, setting `QUALITY = 2` (OGIP questionable/bad
+/// flag) and `DEADAPP = F` when `deadtime_saturated` is `true`.
+#[allow(clippy::too_many_arguments)]
+pub fn write_spectrum_fits_with_quality(
+    path: &Path,
+    unit: LaxpcUnit,
+    rates: &[f64],
+    stat_err: &[f64],
+    exposure_sec: f64,
+    deadtime_sec: f64,
+    filter: &EventFilter,
+    respfile: &str,
+    backfile: &str,
+    meta: &OgipMeta,
+    deadtime_saturated: bool,
+) -> Result<()> {
     let nch = rates.len();
     let channels: Vec<i16> = (0..nch).map(|c| c as i16).collect();
 
@@ -728,7 +800,13 @@ pub fn write_spectrum_fits(
     apply_ogip_meta(&mut primary.header, meta);
     primary.header.set_f64("MJDREF", 55197.0, "2010.0 UTC");
 
-    let mut spec_hdu = BinTableBuilder::new("SPECTRUM")
+    let (quality_val, quality_comment) = if deadtime_saturated {
+        (2, "deadtime correction saturated (uncorrected rate)")
+    } else {
+        (0, "no data quality specified")
+    };
+
+    let mut builder = BinTableBuilder::new("SPECTRUM")
         .add_i16("CHANNEL", None, channels)
         .with_last_col_range(0, (nch as i64) - 1)
         .add_f64("RATE", Some("count/s"), rates.to_vec())
@@ -746,7 +824,7 @@ pub fn write_spectrum_fits(
         .header_f64("CORRSCAL", 0.0, "correction scaling factor")
         .header_i64("SYS_ERR", 0, "no systematic error specified")
         .header_i64("GROUPING", 0, "no grouping data specified")
-        .header_i64("QUALITY", 0, "no data quality specified")
+        .header_i64("QUALITY", quality_val, quality_comment)
         .header_str("BACKFILE", backfile, "associated background spectrum")
         .header_str("CORRFILE", "NONE", "associated correction file")
         .header_str("RESPFILE", respfile, "associated response matrix file")
@@ -757,7 +835,15 @@ pub fn write_spectrum_fits(
             "FILTER",
             filter.anodes.filter_keyword(filter.single_only),
             "anode/event filter",
-        )
+        );
+    if deadtime_saturated {
+        builder = builder.header_bool(
+            "DEADAPP",
+            false,
+            "deadtime correction saturated and not applied",
+        );
+    }
+    let mut spec_hdu = builder
         .build()
         .map_err(|e| LaxpcError::Fits(e.to_string()))?;
 
@@ -797,11 +883,21 @@ pub fn write_lightcurve_fits(
         "total counts/rate"
     };
 
-    let mut lc_hdu = BinTableBuilder::new("RATE")
+    let mut lc_builder = BinTableBuilder::new("RATE")
         .add_f64("TIME", Some("s"), lc.time_utc.clone())
         .add_f64("RATE", Some("count/s"), rates.to_vec())
         .add_f64("ERROR", Some("count/s"), errors.to_vec())
-        .add_f64("FRACEXP", None, lc.fracexp.clone())
+        .add_f64("FRACEXP", None, lc.fracexp.clone());
+    if lc.saturated_bins > 0 && lc.bin_saturated.len() == lc.time_utc.len() {
+        let quality: Vec<i16> = lc
+            .bin_saturated
+            .iter()
+            .map(|&sat| if sat { 2 } else { 0 })
+            .collect();
+        lc_builder = lc_builder.add_i16("QUALITY", None, quality);
+    }
+    let deadapp = lc.saturated_bins == 0 || lc.saturated_bins < lc.time_utc.len();
+    let mut lc_hdu = lc_builder
         .header_str("HDUCLASS", "OGIP", "format conforms to OGIP")
         .header_str("HDUCLAS1", "LIGHTCURVE", "dataset contains a light curve")
         .header_str("HDUCLAS2", hduclas2, hduclas2_comment)
@@ -814,7 +910,7 @@ pub fn write_lightcurve_fits(
         .header_f64("DEADTIME", deadtime_sec, "[s] deadtime constant applied")
         .header_str("CLOCKCOR", "YES", "Time corrected to UTC")
         .header_bool("BACKAPP", backapp, "background correction applied")
-        .header_bool("DEADAPP", true, "deadtime correction applied")
+        .header_bool("DEADAPP", deadapp, "deadtime correction applied")
         .header_bool("VIGNAPP", true, "vignetting correction applied")
         .header_str("CHANRANG", &chanrang, "1024-scale channel range")
         .header_str(

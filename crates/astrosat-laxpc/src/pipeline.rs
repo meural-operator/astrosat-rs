@@ -21,11 +21,12 @@ use crate::products::{
     bin_events_raw, build_calibrated_events, build_lightcurve, build_spectrum, in_sorted_intervals,
     write_ascii_lc, write_ascii_pha, write_format_a_event_fits_with_options,
     write_format_b_event_fits, write_gti_fits, write_lightcurve_fits, write_orbit_fits,
-    write_spectrum_fits, CalibratedEvent, LaxpcLightCurve, LaxpcSpectrum,
+    write_spectrum_fits, write_spectrum_fits_with_quality, CalibratedEvent, LaxpcLightCurve,
+    LaxpcSpectrum,
 };
 use crate::types::{
-    utc_to_mission_day, BackgroundMethod, EventFilter, LaxpcUnit, LaxpcWarning, LaxpcWarningKind,
-    DEFAULT_DEADTIME_SEC, L1_FRAME_SIZE,
+    deadtime_saturation_rate_cps, utc_to_mission_day, BackgroundMethod, EventFilter, LaxpcUnit,
+    LaxpcWarning, LaxpcWarningKind, DEFAULT_DEADTIME_SEC, L1_FRAME_SIZE,
 };
 use astrosat_core::gti::{GtiInterval, GtiSet};
 use astrosat_core::mkf::MkfTable;
@@ -551,6 +552,19 @@ fn run_unit_internal(
         num_channels,
         config.deadtime_sec,
     )?;
+    if spectrum.deadtime_saturated {
+        let thresh = deadtime_saturation_rate_cps(config.deadtime_sec);
+        let msg = format!(
+            "Deadtime saturation threshold ({thresh:.1} cps for tau={:.2} us) exceeded in {unit} spectrum; flagged with QUALITY=2 and DEADAPP=F",
+            config.deadtime_sec * 1.0e6
+        );
+        tracing::warn!(unit = %unit, "{msg}");
+        warnings.push(LaxpcWarning {
+            kind: LaxpcWarningKind::DeadtimeSaturated,
+            unit: Some(unit),
+            message: msg,
+        });
+    }
 
     let lc_raw_bins = if (config.tbin - gti_tbin).abs() < 1e-12
         && effective_filter.pha_min == config.filter.pha_min
@@ -595,6 +609,21 @@ fn run_unit_internal(
         |t_ins| tct.interpolate(t_ins),
         raw_bkg_per_bin.as_deref(),
     );
+    if lightcurve.saturated_bins > 0 {
+        let thresh = deadtime_saturation_rate_cps(config.deadtime_sec);
+        let msg = format!(
+            "Deadtime saturation threshold ({thresh:.1} cps for tau={:.2} us) exceeded in {}/{} {unit} light-curve bins; flagged with QUALITY=2 and RATE=NaN",
+            config.deadtime_sec * 1.0e6,
+            lightcurve.saturated_bins,
+            lightcurve.time_utc.len()
+        );
+        tracing::warn!(unit = %unit, "{msg}");
+        warnings.push(LaxpcWarning {
+            kind: LaxpcWarningKind::DeadtimeSaturated,
+            unit: Some(unit),
+            message: msg,
+        });
+    }
 
     // Gain table + HV jump table -> RMF recommendation & optional background shifting
     let (gain_shift, recommended_rmf, bkg_spec_path, bkg_lc_path, corr_lc_path) =
@@ -657,7 +686,7 @@ fn run_unit_internal(
         .unwrap_or("NONE");
 
     let spec_path = config.output_dir.join(format!("{prefix}level2.spec"));
-    write_spectrum_fits(
+    write_spectrum_fits_with_quality(
         &spec_path,
         unit,
         &spectrum.selected_rate,
@@ -668,6 +697,7 @@ fn run_unit_internal(
         respfile,
         backfile,
         &base_meta,
+        spectrum.deadtime_saturated,
     )?;
 
     let lc_path = config.output_dir.join(format!("{prefix}level2.lcurv"));
@@ -1945,6 +1975,15 @@ pub fn extract_lightcurve(cfg: &LightcurveConfig) -> Result<LightcurveExtraction
         |ti| tct.interpolate(ti),
         bkg_per_bin.as_deref(),
     );
+    if lc.saturated_bins > 0 {
+        tracing::warn!(
+            unit = %unit,
+            saturated_bins = lc.saturated_bins,
+            total_bins = lc.time_utc.len(),
+            threshold_cps = deadtime_saturation_rate_cps(cfg.deadtime_sec),
+            "Deadtime saturation threshold exceeded in light-curve bins; flagged with QUALITY=2 and RATE=NaN"
+        );
+    }
 
     let mut meta = read_mkf_header_meta(&cfg.mkf_paths);
     meta.detnam = Some(unit.detnam().to_string());
@@ -2154,7 +2193,14 @@ pub fn extract_spectrum(cfg: &SpectrumConfig) -> Result<SpectrumExtractionResult
             fs::create_dir_all(parent)?;
         }
     }
-    write_spectrum_fits(
+    if spec.deadtime_saturated {
+        tracing::warn!(
+            unit = %unit,
+            threshold_cps = deadtime_saturation_rate_cps(cfg.deadtime_sec),
+            "Deadtime saturation threshold exceeded in spectrum; flagged with QUALITY=2 and DEADAPP=F"
+        );
+    }
+    write_spectrum_fits_with_quality(
         &cfg.output_path,
         unit,
         &spec.selected_rate,
@@ -2165,6 +2211,7 @@ pub fn extract_spectrum(cfg: &SpectrumConfig) -> Result<SpectrumExtractionResult
         "NONE",
         "NONE",
         &meta,
+        spec.deadtime_saturated,
     )?;
 
     if let Some(asc) = &cfg.ascii_path {
