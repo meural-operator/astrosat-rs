@@ -11,7 +11,8 @@ tags:
   - LAXPC
   - barycentric correction
 authors:
-  - name: Ashish Madhukar Musale
+  - given-names: Ashish
+    surname: Musale
     orcid: 0009-0007-4408-7688
     corresponding: true
     affiliation: 1

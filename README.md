@@ -257,7 +257,7 @@ If you use `astrosat-rs` in academic work or data reduction pipelines, please ci
 
 ```bibtex
 @software{musale2026astrosatrs,
-  author       = {Musale, Ashish Madhukar},
+  author       = {Musale, Ashish},
   title        = {astrosat-rs: Pure-Rust AstroSat CZTI \& LAXPC Pipelines, Barycentering, and Studio Workbench},
   year         = 2026,
   publisher    = {Zenodo},
